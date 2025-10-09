@@ -1,0 +1,15 @@
+{
+    "manifestFileVersion": "1.0.0.0",
+    "ID": "be14d858-7f54-4297-98be-b41915a5ecc4",
+    "vendorName": "FSD",
+    "productName": "ARTDriver",
+    "path": "C:\Users\J\Documents\Masterarbeit\art-tracking-driver-for-varjo\DTrackVarjo\x64\Release\DTrackVarjo.dll",
+    "configurationOptions": [
+        {"id":"serverAddress","label":"DTRACK IP","type":"text","defaultValue":"192.168.0.1"},
+        {"id":"port","label":"UDP Port","type":"text","defaultValue":"5000"},
+        {"id":"bodyId","label":"HMD Body ID","type":"text","defaultValue":"2},
+        {"id":"lookback","label":"Lookback (ms)","type":"text","defaultValue":"10"},
+        {"id":"maxPredict","label":"Max Prediction (ms)","type":"text","defaultValue":"6"},
+        {"id":"useVarjoControllers","label":"Use Varjo Controllers","type":"text","defaultValue":"true"}
+    ]
+}
