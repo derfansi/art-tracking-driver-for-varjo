@@ -19,7 +19,6 @@
 #include "DTrackReceiver.h"
 
 
-
 constexpr double kPI = std::numbers::pi_v<double>;
 struct PluginState;
 static void logMsg(PluginState* st, const char* fmt, ...);
@@ -66,7 +65,8 @@ struct StillnessCfg {
 };
 
 struct OutputCfg {
-	bool publishVelocities = true; // v/? publizieren
+	bool publishVelocities = true; // v/w publizieren
+	bool stampToReq = false;
 };
 
 // --- helpers: slerp/lerp and angular velocity (VarjoBridge.cpp, top) ---
@@ -139,6 +139,18 @@ static inline std::array<double, 4> qExp(const std::array<double, 3>& v) {
 	if (a < 1e-12) return { 1,0,0,0 };
 	const double sa = std::sin(a) / a;
 	return { std::cos(a), v[0] * sa, v[1] * sa, v[2] * sa };
+}
+
+// --- 3D vector helpers (magnitude + clamp) ---
+static inline double vecLen3(const std::array<double, 3>& v) {
+	return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+static inline std::array<double, 3> clampMagnitude(const std::array<double, 3>& v, double maxLen) {
+	if (maxLen <= 0.0) return v;
+	const double len = vecLen3(v);
+	if (len <= maxLen || len <= 1e-12) return v;
+	const double s = maxLen / len;
+	return { v[0] * s, v[1] * s, v[2] * s };
 }
 
 // --- 1€ Filter (One-Euro) for 1D ---
@@ -235,10 +247,67 @@ struct PluginState {
 
 		//resampling switch
 		const Pose& newest = snap[0];
+
 		if (!res.enabled) {
+			// Direct/Zero-lag path with velocities + optional micro-prediction
 			Pose out = newest;
-			out.t_ns = newest.t_ns;
+
+			// Pick a previous sample for finite-diff velocities (prefer ring[1], else lastOut)
+			const Pose* prev = nullptr;
+			if (scratch.size() > 1)       prev = &scratch[1];
+			else if (hasLastOut)          prev = &lastOut;
+
+			std::array<double, 3> v = { 0,0,0 };
+			std::array<double, 3> w = { 0,0,0 };
+
+			if (prev) {
+				const double dt = (std::max)(1e-6, (double)(newest.t_ns - prev->t_ns) / 1e9);
+				// linear velocity (m/s)
+				v = { (newest.p[0] - prev->p[0]) / dt,
+					  (newest.p[1] - prev->p[1]) / dt,
+					  (newest.p[2] - prev->p[2]) / dt };
+				// angular velocity (rad/s) from delta quaternion
+				w = angVelBetween(prev->q, newest.q, dt);
+
+				// clamp to configured caps if enabled
+				if (clamp.enabled) {
+					v = clampMagnitude(v, clamp.maxSpeed);
+					w = clampMagnitude(w, clamp.maxOmega);
+				}
+
+				out.hasVel = true;   out.v = v;
+				out.hasAngVel = true; out.w = w;
+			}
+			else {
+				out.hasVel = false; out.hasAngVel = false;
+			}
+
+			// Optional: micro-prediction toward display time using existing res.maxPredict_s
+			const double dtPred = (std::max)(0.0, res.maxPredict_s);   // set via "resample.maxPredict_ms"
+			if (dtPred > 0.0 && prev) {
+				// p_pred = p + v * dt
+				out.p = { newest.p[0] + v[0] * dtPred,
+						  newest.p[1] + v[1] * dtPred,
+						  newest.p[2] + v[2] * dtPred };
+				// q_pred = q * exp(0.5 * ω * dt)   (qExp expects half-angle vector magnitude)
+				const std::array<double, 3> halfStep = { 0.5 * w[0] * dtPred, 0.5 * w[1] * dtPred, 0.5 * w[2] * dtPred };
+				out.q = q_normalize(qMul(newest.q, qExp(halfStep)));
+				const varjo_Nanoseconds predNs = (varjo_Nanoseconds)std::llround(dtPred * 1e9);
+				out.t_ns = outCfg.stampToReq ? (reqTimeNs + predNs) : (newest.t_ns + predNs);
+
+			}
+			else {
+				out.p = newest.p; out.q = newest.q;
+				out.t_ns = outCfg.stampToReq ? reqTimeNs : newest.t_ns;
+
+			}
+
+			// Allow user to turn velocity publishing off
 			if (!outCfg.publishVelocities) { out.hasVel = false; out.hasAngVel = false; }
+
+			// Keep lastOut for next diff
+			lastOut = out; hasLastOut = true;
+
 			return fillAndReturn(outPose, out);
 		}
 
@@ -481,15 +550,7 @@ struct PluginState {
 
 		// 5) Fill Varjo pose
 		fillAndReturn(outPose, out);
-
-		// (optional) occasional log for sanity
-		static int ctr = 0;
-		if ((++ctr % 500) == 0) {
-			logMsg(this, "[Resample] mode=%s t=(req=%lld, tgt=%lld) p=(%.3f,%.3f,%.3f)",
-				predicted ? "predict" : (interpolated ? "interp" : "clamp"),
-				(long long)reqTimeNs, (long long)target,
-				out.p[0], out.p[1], out.p[2]);
-		}
+		
 		lastOut = out;
 		hasLastOut = true;
 		return true;
@@ -506,7 +567,7 @@ static void logMsg(PluginState* st, const char* fmt, ...)
 	va_list ap; va_start(ap, fmt);
 	_vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, ap);
 	va_end(ap);
-	st->util->WriteLogMessage(st->utilSession, buf);
+	//st->util->WriteLogMessage(st->utilSession, buf);
 }
 
 extern "C" VARJO_API varjo_PluginType varjo_GetPluginType()
@@ -690,14 +751,15 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
 
 	// ============ Output ============
 	readBool("output.publishVelocities", st->outCfg.publishVelocities);
+	readBool("output.stampToReq", st->outCfg.stampToReq);
 
 	// Log kurz zusammenfassen
 	char msg[256];
 	std::snprintf(msg, sizeof(msg),
-		"[Cfg] res=%d lb=%.1fms pred=%.1fms adapt=%d ema=%.2f cap=%.1fms | clamp=%d v<=%.2f m/s w<=%.1f rad/s | 1euro=%d | dead=%d | still=%d | vel=%d",
+		"[Cfg] res=%d lb=%.1fms pred=%.1fms adapt=%d ema=%.2f cap=%.1fms | clamp=%d v<=%.2f m/s w<=%.1f rad/s | 1euro=%d | dead=%d | still=%d | vel=%d stamp=%d",
 		(int)st->res.enabled, st->res.lookback_s * 1000.0, st->res.maxPredict_s * 1000.0, (int)st->res.adaptive, st->res.emaAlpha, st->res.safetyCap_s * 1000.0,
 		(int)st->clamp.enabled, st->clamp.maxSpeed, st->clamp.maxOmega,
-		(int)st->euro.enabled, (int)st->deadb.enabled, (int)st->still.enabled, (int)st->outCfg.publishVelocities);
+		(int)st->euro.enabled, (int)st->deadb.enabled, (int)st->still.enabled, (int)st->outCfg.publishVelocities, (int)st->outCfg.stampToReq);
 	st->util->WriteLogMessage(st->utilSession, msg);
 
 	// ---- Receiver konfigurieren & starten ----
@@ -737,12 +799,5 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(
 		return varjo_PluginStatus_OK;
 	}
 
-	static int echoCtr = 0;
-	if ((++echoCtr % 500) == 0) {
-		logMsg(st, "[Pose] p=(%.3f,%.3f,%.3f) q=(%.3f,%.3f,%.3f,%.3f) flags=0x%X",
-			pose->position.x, pose->position.y, pose->position.z,
-			pose->rotation.w, pose->rotation.x, pose->rotation.y, pose->rotation.z,
-			(unsigned)pose->poseFlags);
-	}
 	return varjo_PluginStatus_OK;
 }

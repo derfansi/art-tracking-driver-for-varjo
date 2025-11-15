@@ -15,11 +15,17 @@ static std::array<double, 4> quatFromR(double r11, double r12, double r13,
 	const double tr = r11 + r22 + r33;
 	if (tr > 0) {
 		double S = std::sqrt(tr + 1.0) * 2.0;
-		w = 0.25 * S; x = (r32 - r23) / S; y = (r13 - r31) / S; z = (r21 - r12) / S;
+		w = 0.25 * S; 
+		x = (r32 - r23) / S; 
+		y = (r13 - r31) / S; 
+		z = (r21 - r12) / S;
 	}
 	else if (r11 > r22 && r11 > r33) {
 		double S = std::sqrt(1.0 + r11 - r22 - r33) * 2.0;
-		w = (r32 - r23) / S; x = 0.25 * S; y = (r12 + r21) / S; z = (r13 + r31) / S;
+		w = (r32 - r23) / S; 
+		x = 0.25 * S; 
+		y = (r12 + r21) / S; 
+		z = (r13 + r31) / S;
 	}
 	else if (r22 > r33) {
 		double S = std::sqrt(1.0 + r22 - r11 - r33) * 2.0;
@@ -29,7 +35,7 @@ static std::array<double, 4> quatFromR(double r11, double r12, double r13,
 		double S = std::sqrt(1.0 + r33 - r11 - r22) * 2.0;
 		w = (r21 - r12) / S; x = (r13 + r31) / S; y = (r23 + r32) / S; z = 0.25 * S;
 	}
-	return q_normalize({ w,x,y,z }); // your normalize helper
+	return q_normalize({ w,x,y,z }); 
 }
 
 static std::array<double, 4> quatFromEulerDegXYZ(double ex_deg, double ey_deg, double ez_deg)
@@ -47,9 +53,8 @@ static std::array<double, 4> quatFromEulerDegXYZ(double ex_deg, double ey_deg, d
 	return q_normalize({ w,x,y,z });
 }
 
-static bool parseDtrackPacket6d_flexible(const std::string& packet, int wantedId0, Pose& out, std::string* dbg)
+static bool parsePacket(const std::string& packet, int wantedId0, Pose& out, std::string* dbg)
 {
-	// --- find "6d" header line---
 	std::istringstream ss(packet);
 	std::string line, sixdLine;
 	int count = -1;
@@ -100,7 +105,6 @@ static bool parseDtrackPacket6d_flexible(const std::string& packet, int wantedId
 			if (!(b1 >> px_mm >> py_mm >> pz_mm >> ex_deg >> ey_deg >> ez_deg)) {
 				if (dbg)*dbg = "(bad block1)"; return false;
 			}
-			// mm -> m (you already had this, keep it)
 			px_m = px_mm * 1e-3;
 			py_m = py_mm * 1e-3;
 			pz_m = pz_mm * 1e-3;
@@ -114,15 +118,10 @@ static bool parseDtrackPacket6d_flexible(const std::string& packet, int wantedId
 			std::istringstream b2(blocks[2]);
 			double r11, r12, r13, r21, r22, r23, r31, r32, r33;
 			if (b2 >> r11 >> r12 >> r13 >> r21 >> r22 >> r23 >> r31 >> r32 >> r33) {
-				// *** Critical toggle: is incoming matrix column-major? ***
-				// If true, transpose once to get row-major before building the quaternion.
-				// Start with 'true'; if yaw/pitch still feel wrong (inverted/tilted), flip it.
-				constexpr bool matrixIsColumnMajor = true;
-				if (matrixIsColumnMajor) {
-					std::swap(r12, r21);
-					std::swap(r13, r31);
-					std::swap(r23, r32);
-				}
+				// matrix is column major -> swap indices
+				std::swap(r12, r21);
+				std::swap(r13, r31);
+				std::swap(r23, r32);
 				out.q = quatFromR(r11, r12, r13, r21, r22, r23, r31, r32, r33);
 				haveQuat = true;
 			}
@@ -215,13 +214,14 @@ void DTrackReceiver::threadMain()
 
 		std::string dbg;
 		Pose s{};
-		bool got = parseDtrackPacket6d_flexible(acc, cfg.bodyId, s, &dbg);
+		bool got = parsePacket(acc, cfg.bodyId, s, &dbg);
 		if (got) {
 			s.t_ns = timeNow ? timeNow() : MonotonicClock::now_ns();
 
 			//make sure no older packets are pushed / discard them if they arrive too late
 			static uint64_t lastTns = 0;
 			if (s.t_ns > lastTns) {
+
 				ring.push(s);
 				lastTns = s.t_ns;
 			}
