@@ -224,7 +224,7 @@ struct PluginState {
 	std::vector<Pose> scratch;
 
 	bool fillAndReturn(varjo_DevicePose& outPose, const Pose& out) {
-		outPose.timeStamp = out.t_ns;               // resamplte Zielzeit
+		outPose.timeStamp = out.receiveTimestamp_ns;               // resamplte Zielzeit
 		outPose.frameNo = frameNo.fetch_add(1);
 		outPose.position = { out.p[0], out.p[1], out.p[2] };
 		outPose.rotation = { out.q[0], out.q[1], out.q[2], out.q[3] };
@@ -261,7 +261,7 @@ struct PluginState {
 			std::array<double, 3> w = { 0,0,0 };
 
 			if (prev) {
-				const double dt = (std::max)(1e-6, (double)(newest.t_ns - prev->t_ns) / 1e9);
+				const double dt = (std::max)(1e-6, (double)(newest.receiveTimestamp_ns - prev->receiveTimestamp_ns) / 1e9);
 				// linear velocity (m/s)
 				v = { (newest.p[0] - prev->p[0]) / dt,
 					  (newest.p[1] - prev->p[1]) / dt,
@@ -293,12 +293,12 @@ struct PluginState {
 				const std::array<double, 3> halfStep = { 0.5 * w[0] * dtPred, 0.5 * w[1] * dtPred, 0.5 * w[2] * dtPred };
 				out.q = q_normalize(qMul(newest.q, qExp(halfStep)));
 				const varjo_Nanoseconds predNs = (varjo_Nanoseconds)std::llround(dtPred * 1e9);
-				out.t_ns = outCfg.stampToReq ? (reqTimeNs + predNs) : (newest.t_ns + predNs);
+				out.receiveTimestamp_ns = outCfg.stampToReq ? (reqTimeNs + predNs) : (newest.receiveTimestamp_ns + predNs);
 
 			}
 			else {
 				out.p = newest.p; out.q = newest.q;
-				out.t_ns = outCfg.stampToReq ? reqTimeNs : newest.t_ns;
+				out.receiveTimestamp_ns = outCfg.stampToReq ? reqTimeNs : newest.receiveTimestamp_ns;
 
 			}
 
@@ -320,7 +320,7 @@ struct PluginState {
 
 		uint64_t target = targetNs;
 		if (res.adaptive && snap.size() >= 2) {
-			const uint64_t gapNs = newest.t_ns - snap[1].t_ns;
+			const uint64_t gapNs = newest.receiveTimestamp_ns - snap[1].receiveTimestamp_ns;
 
 			const double alpha = std::clamp(res.emaAlpha, 0.0, 1.0);
 			if (!emaInit) { emaGapNs = (double)gapNs; emaInit = true; }
@@ -329,7 +329,7 @@ struct PluginState {
 			const uint64_t safetyCapNs = (uint64_t)(res.safetyCap_s * 1e9);
 			const uint64_t safetyNs = std::min<uint64_t>((uint64_t)(emaGapNs * 0.5) + 2'000'000ull, safetyCapNs);
 
-			const uint64_t newestSafePast = (newest.t_ns > safetyNs) ? (newest.t_ns - safetyNs) : newest.t_ns;
+			const uint64_t newestSafePast = (newest.receiveTimestamp_ns > safetyNs) ? (newest.receiveTimestamp_ns - safetyNs) : newest.receiveTimestamp_ns;
 			if (target > newestSafePast) target = newestSafePast;
 		}
 
@@ -337,19 +337,19 @@ struct PluginState {
 		bool interpolated = false, predicted = false;
 
 		// 3) Cases: future (micro-predict), past beyond oldest (clamp), or normal interpolation
-		if (target > newest.t_ns) {
+		if (target > newest.receiveTimestamp_ns) {
 
 			if (maxPredictNs == 0) {
 				out = newest;
-				out.t_ns = newest.t_ns;
+				out.receiveTimestamp_ns = newest.receiveTimestamp_ns;
 				out.hasVel = false; out.hasAngVel = false;
 			}
 			else {
 				// micro prediction using the two newest samples
 				const Pose& a = newest;
 				const Pose& b = (snap.size() > 1) ? snap[1] : newest;
-				const double dt = (std::max)(1e-6, (double)(a.t_ns - b.t_ns) / 1e9);
-				const double extra = (std::min)((double)maxPredictNs / 1e9, (double)(target - a.t_ns) / 1e9);
+				const double dt = (std::max)(1e-6, (double)(a.receiveTimestamp_ns - b.receiveTimestamp_ns) / 1e9);
+				const double extra = (std::min)((double)maxPredictNs / 1e9, (double)(target - a.receiveTimestamp_ns) / 1e9);
 
 				out = a;
 				out.p = { a.p[0] + (a.p[0] - b.p[0]) / dt * extra,
@@ -360,19 +360,19 @@ struct PluginState {
 				out.w = wxyz; out.hasAngVel = true;
 				out.hasVel = true;
 				out.v = { (a.p[0] - b.p[0]) / dt, (a.p[1] - b.p[1]) / dt, (a.p[2] - b.p[2]) / dt };
-				out.t_ns = target;
+				out.receiveTimestamp_ns = target;
 				predicted = true;
 			}
 		}
-		else if (target <= oldest.t_ns) {
+		else if (target <= oldest.receiveTimestamp_ns) {
 			if (hasLastOut) {
 				out = lastOut;                 // halte letzte Pose (weicher als wegspringen)
-				out.t_ns = lastOut.t_ns + (target > lastOut.t_ns ? (target - lastOut.t_ns) : 0);
+				out.receiveTimestamp_ns = lastOut.receiveTimestamp_ns + (target > lastOut.receiveTimestamp_ns ? (target - lastOut.receiveTimestamp_ns) : 0);
 				out.hasVel = false; out.hasAngVel = false; // bei Hold: keine Velocity melden
 			}
 			else {
 				out = newest;                  // Fallback: nimm aktuellstes
-				out.t_ns = newest.t_ns;
+				out.receiveTimestamp_ns = newest.receiveTimestamp_ns;
 			}
 		}
 		else {
@@ -382,16 +382,16 @@ struct PluginState {
 			for (size_t i = 0; i + 1 < snap.size(); ++i) {
 				const Pose& newer = snap[i];
 				const Pose& older = snap[i + 1];
-				if (older.t_ns <= target && newer.t_ns >= target) {
+				if (older.receiveTimestamp_ns <= target && newer.receiveTimestamp_ns >= target) {
 					s0 = older; s1 = newer; found = true; break;
 				}
 			}
 			if (!found) { // safety clamp
 				out = oldest;
-				out.t_ns = target;
+				out.receiveTimestamp_ns = target;
 			}
 			else {
-				const double dt = (std::max)(1e-6, (double)(s1.t_ns - s0.t_ns) / 1e9);
+				const double dt = (std::max)(1e-6, (double)(s1.receiveTimestamp_ns - s0.receiveTimestamp_ns) / 1e9);
 				const double vx = (s1.p[0] - s0.p[0]) / dt, vy = (s1.p[1] - s0.p[1]) / dt, vz = (s1.p[2] - s0.p[2]) / dt;
 				const double speed = std::sqrt(vx * vx + vy * vy + vz * vz);
 				auto omg = angVelBetween(s0.q, s1.q, dt);
@@ -401,23 +401,23 @@ struct PluginState {
 				if (clamp.enabled && (speed > clamp.maxSpeed || omega > clamp.maxOmega)) {
 					// Ausreißer: halte lieber letzte Ausgabe oder nimm s0 (glatt)
 					if (hasLastOut) {
-						out = lastOut; out.t_ns = target; out.hasVel = false; out.hasAngVel = false;
+						out = lastOut; out.receiveTimestamp_ns = target; out.hasVel = false; out.hasAngVel = false;
 						// optional: loggen
 						// logMsg(this, "[Gate] outlier rejected: v=%.2f m/s, w=%.1f rad/s", speed, omega);
 					}
 					else {
 						// Fallback: s0 auf target verschieben
-						out = s0; out.t_ns = target; out.hasVel = false; out.hasAngVel = false;
+						out = s0; out.receiveTimestamp_ns = target; out.hasVel = false; out.hasAngVel = false;
 					}
 					return fillAndReturn(outPose, out);
 				}
 
-				const double span = (std::max)(1e-6, (double)(s1.t_ns - s0.t_ns) / 1e9);
-				const double u = (double)(target - s0.t_ns) / 1e9 / span;
+				const double span = (std::max)(1e-6, (double)(s1.receiveTimestamp_ns - s0.receiveTimestamp_ns) / 1e9);
+				const double u = (double)(target - s0.receiveTimestamp_ns) / 1e9 / span;
 				out.p = lerpP(s0.p, s1.p, u);
 				out.q = slerpQ(s0.q, s1.q, u);
 				out.q = q_normalize(out.q);
-				out.t_ns = target;
+				out.receiveTimestamp_ns = target;
 				// velocities from bracketing samples (centered estimate)
 				out.hasVel = true;
 				out.v = { (s1.p[0] - s0.p[0]) / span, (s1.p[1] - s0.p[1]) / span, (s1.p[2] - s0.p[2]) / span };
@@ -448,7 +448,7 @@ struct PluginState {
 			}
 			else {
 				// --- stable time step for 1€ (clamp) ---
-				double Te = (double)(out.t_ns - filtered.t_ns) / 1e9;
+				double Te = (double)(out.receiveTimestamp_ns - filtered.receiveTimestamp_ns) / 1e9;
 				const double TeMin = 1.0 / 240.0;  // ~4.17 ms
 				const double TeMax = 1.0 / 30.0;   // ~33.3 ms
 				Te = std::clamp(Te, TeMin, TeMax);
@@ -494,7 +494,7 @@ struct PluginState {
 					f.hasVel = false; f.hasAngVel = false;
 				}
 
-				f.t_ns = out.t_ns;     // keep resampled timestamp
+				f.receiveTimestamp_ns = out.receiveTimestamp_ns;     // keep resampled timestamp
 				filtered = f;            // update filter state
 				out = f;            // publish filtered
 			}
@@ -507,7 +507,7 @@ struct PluginState {
 				vmag = std::sqrt(out.v[0] * out.v[0] + out.v[1] * out.v[1] + out.v[2] * out.v[2]);
 			}
 			else if (hasLastOut) {
-				const double Te = (std::max)(1e-6, (double)(out.t_ns - lastOut.t_ns) / 1e9);
+				const double Te = (std::max)(1e-6, (double)(out.receiveTimestamp_ns - lastOut.receiveTimestamp_ns) / 1e9);
 				vmag = std::sqrt(
 					std::pow((out.p[0] - lastOut.p[0]) / Te, 2) +
 					std::pow((out.p[1] - lastOut.p[1]) / Te, 2) +
@@ -518,7 +518,7 @@ struct PluginState {
 				wmag = std::sqrt(out.w[0] * out.w[0] + out.w[1] * out.w[1] + out.w[2] * out.w[2]);
 			}
 			else if (hasLastOut) {
-				const double Te = (std::max)(1e-6, (double)(out.t_ns - lastOut.t_ns) / 1e9);
+				const double Te = (std::max)(1e-6, (double)(out.receiveTimestamp_ns - lastOut.receiveTimestamp_ns) / 1e9);
 				auto wtmp = angVelBetween(lastOut.q, out.q, Te);
 				wmag = std::sqrt(wtmp[0] * wtmp[0] + wtmp[1] * wtmp[1] + wtmp[2] * wtmp[2]);
 			}
@@ -526,8 +526,8 @@ struct PluginState {
 			const bool nearStill = (vmag < still.vThresh) && (wmag < still.wThresh);
 			if (nearStill) {
 				if (!stillLocked) {
-					if (stillSince == 0) stillSince = out.t_ns;
-					if (out.t_ns - stillSince >= still.dwell_ns) {
+					if (stillSince == 0) stillSince = out.receiveTimestamp_ns;
+					if (out.receiveTimestamp_ns - stillSince >= still.dwell_ns) {
 						stillLocked = true;
 					}
 				}

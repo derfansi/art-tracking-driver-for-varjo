@@ -9,8 +9,7 @@ struct Pose {
 	std::array<double, 3> v{ 0,0,0 };
 	std::array<double, 3> w{ 0,0,0 };
 	double confidence = 1.0;
-	uint64_t t_ns = 0; // varjo received timestamp in nanoseconds
-	uint64_t frameNo = 0;
+	uint64_t receiveTimestamp_ns = 0; // varjo received timestamp in nanoseconds
 	bool hasVel = false;
 	bool hasAngVel = false;
 

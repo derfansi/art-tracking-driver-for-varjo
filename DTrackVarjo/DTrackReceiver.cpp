@@ -61,7 +61,8 @@ void DTrackReceiver::threadMain()
 	}
 
 	std::vector<char> buf(8192);
-	std::string acc; acc.reserve(4096);
+	std::string acc; 
+	acc.reserve(4096);
 
 	while (runFlag.load()) {
 		int n = ::recv(sock, buf.data(), static_cast<int>(buf.size()), 0);
@@ -87,19 +88,22 @@ void DTrackReceiver::threadMain()
 		acc.assign(buf.data(), n);
 
 		std::string dbg;
-		Pose s{};
+		Pose pose{};
 		DTrackParser parser;
 		DTrackMeta meta{};
 
-		if (parser.parse(std::string_view(acc), cfg.bodyId, s, &meta, &dbg)) {
-			s.t_ns = timeNow ? timeNow() : MonotonicClock::now_ns(); //arrival time with local clock
+		if (parser.parse(std::string_view(acc), cfg.bodyId, pose, &meta, &dbg)) {
+			pose.receiveTimestamp_ns = timeNow ? timeNow() : MonotonicClock::now_ns(); //arrival time with local clock
+			pose.dtrackFr = meta.fr;
+			pose.dtrackTimestamp_us = meta.ts2_epoch_us();
+			pose.dtrackLatency_us = meta.ts2_latency_us;
 
 			//make sure no older packets are pushed / discard them if they arrive too late
 			static uint64_t lastTns = 0;
-			if (s.t_ns > lastTns) {
+			if (pose.receiveTimestamp_ns > lastTns) {
 
-				ring.push(s);
-				lastTns = s.t_ns;
+				ring.push(pose);
+				lastTns = pose.receiveTimestamp_ns;
 			}
 		} else {
 

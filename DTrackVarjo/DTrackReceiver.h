@@ -14,7 +14,7 @@ public:
     bool start();
     void stop();
     bool running() const { return runFlag.load(); }
-    // stats (optional)
+    // stats 
     uint64_t packets() const { return pkts; }
     uint64_t dropped() const { return drops; }
     void setLogger(std::function<void(const char*)> cb) { logger = std::move(cb); }
