@@ -3,6 +3,16 @@
 #include <array>
 #include <cmath>
 
+struct DTrackMeta {
+	uint64_t fr = 0;
+	uint64_t ts2_s = 0;
+	uint32_t ts2_us = 0;
+	uint32_t ts2_latency_us = 0;
+
+	uint64_t ts2_epoch_us() const { return ts2_s * 1000000ull + ts2_us; }
+	uint64_t ts2_epoch_ns() const { return ts2_epoch_us() * 1000ull; }
+};
+
 struct Pose {
 	std::array<double, 3> p{ 0,0,0 };
 	std::array<double, 4> q{ 1,0,0,0 };
@@ -13,10 +23,7 @@ struct Pose {
 	bool hasVel = false;
 	bool hasAngVel = false;
 
-	//us: microseconds
-	uint64_t dtrackFr = 0; //fr field
-	uint64_t dtrackTimestamp_us = 0; // this is a combination of the ts2 field (first two values -> secs + microsecs)
-	uint32_t dtrackLatency_us = 0; // third value of ts2 field
+	DTrackMeta meta{};
 };
 
 inline std::array<double, 4> q_normalize(std::array<double, 4> q) {

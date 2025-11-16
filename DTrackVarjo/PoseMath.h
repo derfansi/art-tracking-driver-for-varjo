@@ -73,7 +73,7 @@ namespace posemath {
         const double dw = std::clamp(dq[0], -1.0, 1.0);
         double angle = 2.0 * std::acos(dw);
         if (angle > kPI) angle -= 2.0 * kPI;
-        const double s = std::sqrt(std::max(1e-12, 1.0 - dw * dw));
+        const double s = std::sqrt((std::max)(1e-12, 1.0 - dw * dw));
         double ax = (s > 0) ? dq[1] / s : 0;
         double ay = (s > 0) ? dq[2] / s : 0;
         double az = (s > 0) ? dq[3] / s : 0;
@@ -89,5 +89,57 @@ namespace posemath {
         if (len <= maxLen || len <= 1e-12) return v;
         const double s = maxLen / len;
         return { v[0] * s, v[1] * s, v[2] * s };
+    }
+
+
+    inline std::array<double, 4> quatFromR(double r11, double r12, double r13,
+        double r21, double r22, double r23,
+        double r31, double r32, double r33)
+    {
+        double w, x, y, z;
+        const double tr = r11 + r22 + r33;
+        if (tr > 0) {
+            double S = std::sqrt(tr + 1.0) * 2.0;
+            w = 0.25 * S;
+            x = (r32 - r23) / S;
+            y = (r13 - r31) / S;
+            z = (r21 - r12) / S;
+        }
+        else if (r11 > r22 && r11 > r33) {
+            double S = std::sqrt(1.0 + r11 - r22 - r33) * 2.0;
+            w = (r32 - r23) / S;
+            x = 0.25 * S;
+            y = (r12 + r21) / S;
+            z = (r13 + r31) / S;
+        }
+        else if (r22 > r33) {
+            double S = std::sqrt(1.0 + r22 - r11 - r33) * 2.0;
+            w = (r13 - r31) / S;
+            x = (r12 + r21) / S;
+            y = 0.25 * S;
+            z = (r23 + r32) / S;
+        }
+        else {
+            double S = std::sqrt(1.0 + r33 - r11 - r22) * 2.0;
+            w = (r21 - r12) / S;
+            x = (r13 + r31) / S;
+            y = (r23 + r32) / S;
+            z = 0.25 * S;
+        }
+        return q_normalize({ w,x,y,z });
+    }
+
+    inline std::array<double, 4> quatFromEulerDegXYZ(double ex_deg, double ey_deg, double ez_deg)
+    {
+        auto rad = [](double d) { return d * kPI / 180.0; };
+        const double ex = rad(ex_deg), ey = rad(ey_deg), ez = rad(ez_deg);
+        const double cx = cos(ex * 0.5), sx = sin(ex * 0.5);
+        const double cy = cos(ey * 0.5), sy = sin(ey * 0.5);
+        const double cz = cos(ez * 0.5), sz = sin(ez * 0.5);
+        double w = cx * cy * cz - sx * sy * sz;
+        double x = sx * cy * cz + cx * sy * sz;
+        double y = cx * sy * cz - sx * cy * sz;
+        double z = cx * cy * sz + sx * sy * cz;
+        return q_normalize({ w,x,y,z });
     }
 }

@@ -89,14 +89,9 @@ void DTrackReceiver::threadMain()
 
 		std::string dbg;
 		Pose pose{};
-		DTrackParser parser;
-		DTrackMeta meta{};
 
-		if (parser.parse(std::string_view(acc), cfg.bodyId, pose, &meta, &dbg)) {
+		if (DTrack::parse(std::string_view(acc), cfg.bodyId, pose, &dbg)) {
 			pose.receiveTimestamp_ns = timeNow ? timeNow() : MonotonicClock::now_ns(); //arrival time with local clock
-			pose.dtrackFr = meta.fr;
-			pose.dtrackTimestamp_us = meta.ts2_epoch_us();
-			pose.dtrackLatency_us = meta.ts2_latency_us;
 
 			//make sure no older packets are pushed / discard them if they arrive too late
 			static uint64_t lastTns = 0;
