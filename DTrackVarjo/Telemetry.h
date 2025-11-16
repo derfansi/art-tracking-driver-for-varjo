@@ -22,18 +22,15 @@ struct PipelineTrace {
 };
 
 struct PipelineTelemetry {
-    using NowFn = std::function<uint64_t(void)>;
-
-    NowFn now;
     PipelineTrace* trace = nullptr;
 
-    bool enabled() const { return trace && (bool)now; }
+    bool enabled() const { return trace != nullptr; }
 
-    inline void mark_resample() { if (enabled()) trace->ts_resample_ns = now(); }
-    inline void mark_clamp() { if (enabled()) trace->ts_clamp_ns = now(); }
-    inline void mark_prediction() { if (enabled()) trace->ts_prediction_ns = now(); }
-    inline void mark_adaptive() { if (enabled()) trace->ts_adaptive_ns = now(); }
-    inline void mark_deadband() { if (enabled()) trace->ts_deadband_ns = now(); }
-    inline void mark_oneeuro() { if (enabled()) trace->ts_oneeuro_ns = now(); }
-    inline void mark_stillness() { if (enabled()) trace->ts_still_ns = now(); }
+    inline void mark_resample() { if (enabled()) trace->ts_resample_ns = MonotonicClock::now_ns(); }
+    inline void mark_clamp() { if (enabled()) trace->ts_clamp_ns = MonotonicClock::now_ns(); }
+    inline void mark_prediction() { if (enabled()) trace->ts_prediction_ns = MonotonicClock::now_ns(); }
+    inline void mark_adaptive() { if (enabled()) trace->ts_adaptive_ns = MonotonicClock::now_ns(); }
+    inline void mark_deadband() { if (enabled()) trace->ts_deadband_ns = MonotonicClock::now_ns(); }
+    inline void mark_oneeuro() { if (enabled()) trace->ts_oneeuro_ns = MonotonicClock::now_ns(); }
+    inline void mark_stillness() { if (enabled()) trace->ts_still_ns = MonotonicClock::now_ns(); }
 };

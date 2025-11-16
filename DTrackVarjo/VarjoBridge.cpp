@@ -37,7 +37,6 @@ struct PluginState {
     PosePipeline      pipeline;
     OutputCfg         outCfg{};
 
-    std::function<uint64_t(void)> now = [] { return MonotonicClock::now_ns(); };
     CsvLogger csv;
 
     std::atomic<int64_t> frameNo{ 0 };
@@ -132,12 +131,9 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
     st->recv.setLogger([st](const char* m) { logMsg(st, "[Recv] %s", m); });
 
     if (st->util) {
-        st->recv.setTimeSource([st]() -> uint64_t {
+        MonotonicClock::setProvider([st]() -> uint64_t {
             return static_cast<uint64_t>(st->util->GetCurrentSystemTime(st->utilSession));
-            });
-        st->now = [st]() -> uint64_t {
-            return static_cast<uint64_t>(st->util->GetCurrentSystemTime(st->utilSession));
-            };
+        });
         logMsg(st, "[TrackerStart] Using Varjo Utility time as timestamp source");
     }
 
@@ -291,7 +287,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         "varjo_frameNo,varjo_getHMDPose_ts_ns,"
         "o_px,o_py,o_pz,o_qw,o_qx,o_qy,o_qz";
 
-    (void)st->csv.open("art_varjo_tracking_log.csv", header, st->now, 256, 10'000'000'000ull);
+    (void)st->csv.open("art_varjo_tracking_log.csv", header, 256, 10'000'000'000ull);
 
     // start receiver
     st->recv.configure(net);
@@ -325,9 +321,11 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(
     if (!pose || !st) return (varjo_PluginStatus)-1;
 
     PipelineTrace trace{};
-    PipelineTelemetry telem{ st->now, &trace };    
+    PipelineTelemetry telem;
+
+    telem.trace = &trace;
     
-    const uint64_t t_call_ns = st->now ? st->now() : MonotonicClock::now_ns();
+    const uint64_t t_call_ns = MonotonicClock::now_ns();
 
     Pose out{};
     if (!st->pipeline.sampleAndFilter(st->ring, (uint64_t)reqTimeNs, out)) {

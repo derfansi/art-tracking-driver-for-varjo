@@ -91,7 +91,7 @@ void DTrackReceiver::threadMain()
 		Pose pose{};
 
 		if (DTrack::parse(std::string_view(acc), cfg.bodyId, pose, &dbg)) {
-			pose.receiveTimestamp_ns = timeNow ? timeNow() : MonotonicClock::now_ns(); //arrival time with local clock
+			pose.receiveTimestamp_ns = MonotonicClock::now_ns(); //arrival time with local clock
 
 			//make sure no older packets are pushed / discard them if they arrive too late
 			static uint64_t lastTns = 0;
