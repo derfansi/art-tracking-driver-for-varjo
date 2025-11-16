@@ -193,11 +193,8 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
 
     //Network
     DTrackReceiver::Settings net{}; 
-    net.ip = "192.168.0.102"; 
     net.port = 5000; 
     net.bodyId = 1;
-    std::string s;
-    if (readString("serverAddress", s)) net.ip = s;
     readInt("port", net.port);
     readInt("bodyId", net.bodyId);
     const int userBodyId = net.bodyId; 

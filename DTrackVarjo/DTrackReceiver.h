@@ -8,7 +8,7 @@
 
 class DTrackReceiver {
 public:
-    struct Settings { std::string ip = "192.168.0.1"; int port = 5000; int bodyId = 1; };
+    struct Settings {  int port = 5000; int bodyId = 1; };
     explicit DTrackReceiver(PoseRing& out) :ring(out) {}
     void configure(const Settings& s) { cfg = s; }
     bool start();
