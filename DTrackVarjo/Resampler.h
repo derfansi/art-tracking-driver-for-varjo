@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "PoseType.h"
 #include "PoseMath.h"
+#include "Telemetry.h"
 
 struct ResampleCfg {
     bool   enabled = true;
@@ -34,7 +35,7 @@ public:
     }
     void reset() { st_ = ResamplerState{}; }
 
-    bool resample(const std::vector<Pose>& snap, uint64_t reqTimeNs, bool stampToReq, Pose& out, const Pose* lastOutOpt)
+    bool resample(const std::vector<Pose>& snap, uint64_t reqTimeNs, bool stampToReq, Pose& out, const Pose* lastOutOpt, PipelineTelemetry* telem = nullptr)
     {
         if (snap.empty()) return false;
 
@@ -46,7 +47,7 @@ public:
 
             const Pose* prev = (snap.size() > 1) ? &snap[1] : (lastOutOpt ? lastOutOpt : nullptr);
             if (prev) {
-                const double dt = std::max(1e-6, (double)(newest.receiveTimestamp_ns - prev->receiveTimestamp_ns) / 1e9);
+                const double dt = (std::max)(1e-6, (double)(newest.receiveTimestamp_ns - prev->receiveTimestamp_ns) / 1e9);
                 out.v = { (newest.p[0] - prev->p[0]) / dt,
                           (newest.p[1] - prev->p[1]) / dt,
                           (newest.p[2] - prev->p[2]) / dt };
@@ -60,7 +61,7 @@ public:
                 out.hasAngVel = true;
 
 
-                const double dtPred = std::max(0.0, res_.maxPredict_s);
+                const double dtPred = (std::max)(0.0, res_.maxPredict_s);
                 if (dtPred > 0.0) {
                     out.p = { newest.p[0] + out.v[0] * dtPred,
                               newest.p[1] + out.v[1] * dtPred,
@@ -71,6 +72,7 @@ public:
                     out.q = q_normalize(posemath::qMul(newest.q, posemath::qExp(halfStep)));
                     const uint64_t predNs = (uint64_t)std::llround(dtPred * 1e9);
                     out.receiveTimestamp_ns = stampToReq ? (reqTimeNs + predNs) : (newest.receiveTimestamp_ns + predNs);
+                    if (telem) telem->mark_prediction();
                 }
                 else {
                     out.receiveTimestamp_ns = stampToReq ? reqTimeNs : newest.receiveTimestamp_ns;
@@ -81,6 +83,7 @@ public:
                 out.hasAngVel = false;
                 out.receiveTimestamp_ns = stampToReq ? reqTimeNs : newest.receiveTimestamp_ns;
             }
+            if (telem) telem->mark_resample();
             return true;
         }
 
@@ -101,6 +104,8 @@ public:
             const uint64_t safetyNs = std::min<uint64_t>((uint64_t)(st_.emaGapNs * 0.5) + 2'000'000ull, safetyCapNs);
             const uint64_t newestSafePast = (newest.receiveTimestamp_ns > safetyNs) ? (newest.receiveTimestamp_ns - safetyNs) : newest.receiveTimestamp_ns;
             if (targetNs > newestSafePast) targetNs = newestSafePast;
+
+            if (telem) telem->mark_adaptive();
         }
 
         out = newest;
@@ -114,8 +119,8 @@ public:
             else {
                 const Pose& a = newest;
                 const Pose& b = (snap.size() > 1) ? snap[1] : newest;
-                const double dt = std::max(1e-6, (double)(a.receiveTimestamp_ns - b.receiveTimestamp_ns) / 1e9);
-                const double extra = std::min((double)maxPredNs / 1e9, (double)(targetNs - a.receiveTimestamp_ns) / 1e9);
+                const double dt = (std::max)(1e-6, (double)(a.receiveTimestamp_ns - b.receiveTimestamp_ns) / 1e9);
+                const double extra = (std::min)((double)maxPredNs / 1e9, (double)(targetNs - a.receiveTimestamp_ns) / 1e9);
                 out = a;
                 out.p = { a.p[0] + (a.p[0] - b.p[0]) / dt * extra,
                           a.p[1] + (a.p[1] - b.p[1]) / dt * extra,
@@ -125,6 +130,8 @@ public:
                 out.hasAngVel = true;
                 out.v = { (a.p[0] - b.p[0]) / dt, (a.p[1] - b.p[1]) / dt, (a.p[2] - b.p[2]) / dt }; out.hasVel = true;
                 out.receiveTimestamp_ns = targetNs;
+
+                if (telem) telem->mark_prediction();
             }
         } else if (targetNs <= oldest.receiveTimestamp_ns) {
             if (lastOutOpt) {
@@ -154,16 +161,19 @@ public:
                 out.receiveTimestamp_ns = targetNs;
             }
             else {
-                const double dt = std::max(1e-6, (double)(s1.receiveTimestamp_ns - s0.receiveTimestamp_ns) / 1e9);
+                const double dt = (std::max)(1e-6, (double)(s1.receiveTimestamp_ns - s0.receiveTimestamp_ns) / 1e9);
                 const double vx = (s1.p[0] - s0.p[0]) / dt, vy = (s1.p[1] - s0.p[1]) / dt, vz = (s1.p[2] - s0.p[2]) / dt;
                 const double speed = std::sqrt(vx * vx + vy * vy + vz * vz);
                 auto omg = posemath::angVelBetween(s0.q, s1.q, dt);
                 const double omega = std::sqrt(omg[0] * omg[0] + omg[1] * omg[1] + omg[2] * omg[2]);
                 if (clamp_.enabled && (speed > clamp_.maxSpeed || omega > clamp_.maxOmega)) {
+
+                    if (telem) telem->mark_clamp();
                     out = (lastOutOpt ? *lastOutOpt : s0);
                     out.receiveTimestamp_ns = targetNs;
                     out.hasVel = false;
                     out.hasAngVel = false;
+                    if (telem) telem->mark_resample();
                     return true;
                 }
                 const double span = dt;
@@ -178,6 +188,7 @@ public:
             }
         }
 
+        if (telem) telem->mark_resample();
         return true;
     }
 

@@ -21,6 +21,8 @@
 #include "PosePipeline.h"
 #include "Resampler.h"
 #include "Filters.h"
+#include "Telemetry.h"
+#include "CsvLogger.h"
 
 struct PluginState;
 static void logMsg(PluginState* st, const char* fmt, ...);
@@ -34,6 +36,9 @@ struct PluginState {
 
     PosePipeline      pipeline;
     OutputCfg         outCfg{};
+
+    std::function<uint64_t(void)> now = [] { return MonotonicClock::now_ns(); };
+    CsvLogger csv;
 
     std::atomic<int64_t> frameNo{ 0 };
 
@@ -130,6 +135,9 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         st->recv.setTimeSource([st]() -> uint64_t {
             return static_cast<uint64_t>(st->util->GetCurrentSystemTime(st->utilSession));
             });
+        st->now = [st]() -> uint64_t {
+            return static_cast<uint64_t>(st->util->GetCurrentSystemTime(st->utilSession));
+            };
         logMsg(st, "[TrackerStart] Using Varjo Utility time as timestamp source");
     }
 
@@ -275,6 +283,16 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         (int)euro.enabled, (int)deadb.enabled, (int)still.enabled, (int)out.publishVelocities, (int)out.stampToReq);
     logMsg(st, "%s", msg);
 
+    const std::string header =
+        "d_fr,d_ts_ns,d_latency_us,"
+        "d_px,d_py,d_pz,d_qw,d_qx,d_qy,d_qz,"
+        "recv_ts_ns,"
+        "ts_resample_ns,ts_clamp_ns,ts_prediction_ns,ts_adaptive_ns,ts_deadband_ns,ts_oneeuro_ns,ts_still_ns,"
+        "varjo_frameNo,varjo_getHMDPose_ts_ns,"
+        "o_px,o_py,o_pz,o_qw,o_qx,o_qy,o_qz";
+
+    (void)st->csv.open("art_varjo_tracking_log.csv", header, st->now, 256, 10'000'000'000ull);
+
     // start receiver
     st->recv.configure(net);
     if (!st->recv.start()) {
@@ -294,6 +312,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStop(varjo_PluginContext co
 {
     auto* st = asState(context);
     st->recv.stop();
+    st->csv.close();
     if (st->util) st->util->SetPluginSystemState(st->utilSession, varjo_PluginSystemState_OK, "Stopped");
     st->pipeline.reset();
     return varjo_PluginStatus_OK;
@@ -305,14 +324,90 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(
     auto* st = asState(context);
     if (!pose || !st) return (varjo_PluginStatus)-1;
 
+    PipelineTrace trace{};
+    PipelineTelemetry telem{ st->now, &trace };    
+    
+    const uint64_t t_call_ns = st->now ? st->now() : MonotonicClock::now_ns();
+
     Pose out{};
     if (!st->pipeline.sampleAndFilter(st->ring, (uint64_t)reqTimeNs, out)) {
         std::memset(pose, 0, sizeof(*pose));
         pose->timeStamp = reqTimeNs;
-        pose->poseFlags = varjo_PoseFlags_TrackingLost;
+        pose->poseFlags = varjo_PoseFlags_TrackingLost; 
+        pose->frameNo = st->frameNo.fetch_add(1);
+
+        std::string line;
+        line.reserve(256);
+        appendCsvLine(line, nullptr, pose->frameNo, t_call_ns, nullptr);
+        st->csv.enqueue(std::move(line));
+
         return varjo_PluginStatus_OK;
     }
 
     st->fillAndReturn(*pose, out);
+
+    trace.out_pose = out;
+    const uint64_t t_varjo_ns = t_call_ns;
+
+    std::string line;
+    line.reserve(512);
+    appendCsvLine(line, &trace, pose->frameNo, t_varjo_ns, &out);
+
+    st->csv.enqueue(std::move(line));
+
     return varjo_PluginStatus_OK;
+}
+
+static inline void appendPoseCsv(std::string& s, const Pose& p, const char* prefix )
+{
+    char buf[256];
+    std::snprintf(buf, sizeof(buf),
+        "%.6f,%.6f,%.6f,%.9f,%.9f,%.9f,%.9f",
+        p.p[0], p.p[1], p.p[2], p.q[0], p.q[1], p.q[2], p.q[3]);
+    s.append(buf);
+}
+
+static inline void appendCsvLine(std::string& s, const PipelineTrace* tr, int64_t varjoFrameNo, uint64_t tVarjoGet_ns, const Pose* outOpt)
+{
+    char buf[512];
+
+    if (tr) {
+        std::snprintf(buf, sizeof(buf),
+            "%llu,%llu,%u,",
+            (unsigned long long)tr->dtrack_fr,
+            (unsigned long long)tr->dtrack_ts_ns,
+            (unsigned)tr->dtrack_latency_us);
+        s.append(buf);
+        appendPoseCsv(s, tr->dtrack_pose, "d_");
+        s.push_back(',');
+
+        std::snprintf(buf, sizeof(buf), "%llu,", (unsigned long long)tr->receiver_ts_ns);
+        s.append(buf);
+
+        std::snprintf(buf, sizeof(buf),
+            "%llu,%llu,%llu,%llu,%llu,%llu,%llu,",
+            (unsigned long long)tr->ts_resample_ns,
+            (unsigned long long)tr->ts_clamp_ns,
+            (unsigned long long)tr->ts_prediction_ns,
+            (unsigned long long)tr->ts_adaptive_ns,
+            (unsigned long long)tr->ts_deadband_ns,
+            (unsigned long long)tr->ts_oneeuro_ns,
+            (unsigned long long)tr->ts_still_ns);
+        s.append(buf);
+    } else {
+        s.append("0,0,0,");
+        s.append("0,0,0,0,0,0,0,");
+        s.append("0,");
+        s.append("0,0,0,0,0,0,0,");
+    }
+
+    std::snprintf(buf, sizeof(buf), "%lld,%llu,", (long long)varjoFrameNo, (unsigned long long)tVarjoGet_ns);
+    s.append(buf);
+
+    if (outOpt) {
+        appendPoseCsv(s, *outOpt, "o_");
+    }
+    else {
+        s.append("0,0,0,0,0,0,0");
+    }
 }

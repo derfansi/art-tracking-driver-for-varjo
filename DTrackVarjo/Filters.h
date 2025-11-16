@@ -110,7 +110,7 @@ public:
                 rotWmagInit_ = true;
             }
             else {
-                double Te = std::max(1e-6, (double)(io.receiveTimestamp_ns - filtered_.receiveTimestamp_ns) / 1e9);
+                double Te = (std::max)(1e-6, (double)(io.receiveTimestamp_ns - filtered_.receiveTimestamp_ns) / 1e9);
 
                 const double TeMin = 1.0 / 240.0, TeMax = 1.0 / 30.0;
                 Te = std::clamp(Te, TeMin, TeMax);
@@ -166,7 +166,7 @@ public:
                 vmag = posemath::vecLen3(io.v);
             }
             else if (lastOutOpt) {
-                const double Te = std::max(1e-6, (double)(io.receiveTimestamp_ns - lastOutOpt->receiveTimestamp_ns) / 1e9);
+                const double Te = (std::max)(1e-6, (double)(io.receiveTimestamp_ns - lastOutOpt->receiveTimestamp_ns) / 1e9);
                 vmag = std::sqrt(
                     std::pow((io.p[0] - lastOutOpt->p[0]) / Te, 2) +
                     std::pow((io.p[1] - lastOutOpt->p[1]) / Te, 2) +
@@ -177,7 +177,7 @@ public:
                 wmag = std::sqrt(io.w[0] * io.w[0] + io.w[1] * io.w[1] + io.w[2] * io.w[2]);
             }
             else if (lastOutOpt) {
-                const double Te = std::max(1e-6, (double)(io.receiveTimestamp_ns - lastOutOpt->receiveTimestamp_ns) / 1e9);
+                const double Te = (std::max)(1e-6, (double)(io.receiveTimestamp_ns - lastOutOpt->receiveTimestamp_ns) / 1e9);
                 auto wtmp = posemath::angVelBetween(lastOutOpt->q, io.q, Te);
                 wmag = std::sqrt(wtmp[0] * wtmp[0] + wtmp[1] * wtmp[1] + wtmp[2] * wtmp[2]);
             }
