@@ -340,7 +340,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         "varjo_frameNo,varjo_getHMDPose_ts_ns,"
         "o_px,o_py,o_pz,o_qw,o_qx,o_qy,o_qz";
 
-    (void)st->csv.open("art_varjo_tracking_log.csv", header, 256, 10'000'000'000ull);
+    (void)st->csv.open("C:\\temp\\art_varjo_tracking_log.csv", header, 256, 10'000'000'000ull);
 
     // start receiver
     st->recv.configure(net);

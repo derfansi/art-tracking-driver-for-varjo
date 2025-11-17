@@ -5,6 +5,7 @@
 #include "PoseRing.h"
 #include "Resampler.h"
 #include "Filters.h"
+#include "Telemetry.h"
 
 class PosePipeline {
 public:
@@ -23,14 +24,28 @@ public:
         lastOut_ = Pose{};
     }
 
-    bool sampleAndFilter(const PoseRing& ring, uint64_t reqTimeNs, Pose& out) {
+    bool sampleAndFilter(const PoseRing& ring, uint64_t reqTimeNs, Pose& out, PipelineTelemetry* telem = nullptr) {
         if (ring.snapshot_into(scratch_) == 0) return false;
+
+        if (telem && telem->trace && !scratch_.empty()) {
+            const Pose& raw = scratch_[0];
+            auto& tr = *telem->trace;
+            tr.dtrack_pose = raw;
+            tr.dtrack_fr = raw.meta.fr;
+            tr.dtrack_ts_ns = raw.meta.ts2_epoch_ns();
+            tr.dtrack_latency_us = raw.meta.ts2_latency_us;
+            tr.receiver_ts_ns = raw.receiveTimestamp_ns;
+        }
+
         const Pose* last = hasLastOut_ ? &lastOut_ : nullptr;
 
-        if (!resampler_.resample(scratch_, reqTimeNs, outCfg_.stampToReq, out, last))
+        if (!resampler_.resample(scratch_, reqTimeNs, outCfg_.stampToReq, out, last, telem))
             return false;
 
-        filters_.apply(out, last);
+        filters_.apply(out, last, telem);
+
+        if (telem && telem->trace) telem->trace->out_pose = out;
+
         lastOut_ = out; 
         hasLastOut_ = true;
         return true;
