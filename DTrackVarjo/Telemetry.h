@@ -19,6 +19,7 @@ struct PipelineTrace {
     uint64_t ts_still_ns = 0;
 
     Pose     out_pose{};
+    uint64_t ts_reqTimeNs = 0;
 };
 
 struct PipelineTelemetry {

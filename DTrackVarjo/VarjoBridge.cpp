@@ -36,7 +36,7 @@ static inline void appendPoseCsv(std::string& s, const Pose& p, const char* pref
     s.append(buf);
 }
 
-static inline void appendCsvLine(std::string& s, const PipelineTrace* tr, int64_t varjoFrameNo, uint64_t tVarjoGet_ns, const Pose* outOpt)
+static inline void appendCsvLine(std::string& s, const PipelineTrace* tr, int64_t varjoFrameNo, uint64_t tVarjoGet_ns, uint64_t reqTimeNs, const Pose* outOpt)
 {
     char buf[512];
 
@@ -71,7 +71,7 @@ static inline void appendCsvLine(std::string& s, const PipelineTrace* tr, int64_
         s.append("0,0,0,0,0,0,0,");
     }
 
-    std::snprintf(buf, sizeof(buf), "%lld,%llu,", (long long)varjoFrameNo, (unsigned long long)tVarjoGet_ns);
+    std::snprintf(buf, sizeof(buf), "%lld,%llu,%llu,", (long long)varjoFrameNo, (unsigned long long)tVarjoGet_ns, (unsigned long long)reqTimeNs);
     s.append(buf);
 
     if (outOpt) {
@@ -337,7 +337,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         "d_px,d_py,d_pz,d_qw,d_qx,d_qy,d_qz,"
         "recv_ts_ns,"
         "ts_resample_ns,ts_clamp_ns,ts_prediction_ns,ts_adaptive_ns,ts_deadband_ns,ts_oneeuro_ns,ts_still_ns,"
-        "varjo_frameNo,varjo_getHMDPose_ts_ns,"
+        "varjo_frameNo,varjo_getHMDPose_ts_ns,varjo_reqTimeNs,"
         "o_px,o_py,o_pz,o_qw,o_qx,o_qy,o_qz";
 
     (void)st->csv.open("C:\\temp\\art_varjo_tracking_log.csv", header, 256, 10'000'000'000ull);
@@ -367,8 +367,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStop(varjo_PluginContext co
     return varjo_PluginStatus_OK;
 }
 
-extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(
-    varjo_PluginContext context, varjo_Nanoseconds reqTimeNs, varjo_DevicePose* pose)
+extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(varjo_PluginContext context, varjo_Nanoseconds reqTimeNs, varjo_DevicePose* pose)
 {
     auto* st = asState(context);
     if (!pose || !st) return (varjo_PluginStatus)-1;
@@ -377,11 +376,9 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(
     PipelineTelemetry telem;
 
     telem.trace = &trace;
-    
-    const uint64_t t_call_ns = MonotonicClock::now_ns();
 
     Pose out{};
-    if (!st->pipeline.sampleAndFilter(st->ring, (uint64_t)reqTimeNs, out)) {
+    if (!st->pipeline.sampleAndFilter(st->ring, (uint64_t)reqTimeNs, out, &telem)) {
         std::memset(pose, 0, sizeof(*pose));
         pose->timeStamp = reqTimeNs;
         pose->poseFlags = varjo_PoseFlags_TrackingLost; 
@@ -389,7 +386,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(
 
         std::string line;
         line.reserve(256);
-        appendCsvLine(line, nullptr, pose->frameNo, t_call_ns, nullptr);
+        appendCsvLine(line, nullptr, pose->frameNo, MonotonicClock::now_ns(), (uint64_t)reqTimeNs, nullptr);
         st->csv.enqueue(std::move(line));
 
         return varjo_PluginStatus_OK;
@@ -398,11 +395,10 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(
     st->fillAndReturn(*pose, out);
 
     trace.out_pose = out;
-    const uint64_t t_varjo_ns = t_call_ns;
 
     std::string line;
     line.reserve(512);
-    appendCsvLine(line, &trace, pose->frameNo, t_varjo_ns, &out);
+    appendCsvLine(line, &trace, pose->frameNo, MonotonicClock::now_ns(), (uint64_t)reqTimeNs, &out);
 
     st->csv.enqueue(std::move(line));
 
