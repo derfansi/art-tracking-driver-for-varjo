@@ -23,6 +23,9 @@
 #include "Filters.h"
 #include "Telemetry.h"
 #include "CsvLogger.h"
+#include "UdpTelemetrySender.h"
+
+static UdpTelemetrySender g_udpTelemetry;
 
 struct PluginState;
 static void logMsg(PluginState* st, const char* fmt, ...);
@@ -160,6 +163,8 @@ extern "C" VARJO_API varjo_PluginStatus varjo_PluginInit(const varjo_PluginUtili
         auto t = st->util->GetCurrentSystemTime(st->utilSession);
         logMsg(st, "[Init] Varjo system time (ns)=%lld", (long long)t);
     }
+    g_udpTelemetry.init("127.0.0.1", 5005);
+
     return varjo_PluginStatus_OK;
 }
 
@@ -369,6 +374,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStop(varjo_PluginContext co
 
 extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(varjo_PluginContext context, varjo_Nanoseconds reqTimeNs, varjo_DevicePose* pose)
 {
+
     auto* st = asState(context);
     if (!pose || !st) return (varjo_PluginStatus)-1;
 
@@ -401,6 +407,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(varjo_PluginContext con
     appendCsvLine(line, &trace, pose->frameNo, MonotonicClock::now_ns(), (uint64_t)reqTimeNs, &out);
 
     st->csv.enqueue(std::move(line));
+    g_udpTelemetry.send(out.receiveTimestamp_ns, MonotonicClock::now_ns(), pose->frameNo);
 
     return varjo_PluginStatus_OK;
 }

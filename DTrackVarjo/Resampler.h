@@ -42,6 +42,7 @@ public:
         const Pose& newest = snap[0];
         const Pose& oldest = snap.back();
 
+        // quick way: resampling disabled
         if (!res_.enabled) {
             out = newest;
 
@@ -91,6 +92,7 @@ public:
         const uint64_t maxPredNs = (uint64_t)(res_.maxPredict_s * 1e9);
         uint64_t targetNs = (reqTimeNs > lookbackNs) ? (reqTimeNs - lookbackNs) : reqTimeNs;
 
+        //adaptive filtering enabled
         if (res_.adaptive && snap.size() >= 2) {
             const uint64_t gapNs = newest.receiveTimestamp_ns - snap[1].receiveTimestamp_ns;
             const double alpha = std::clamp(res_.emaAlpha, 0.0, 1.0);
@@ -109,41 +111,61 @@ public:
         }
 
         out = newest;
+
+        // targetNs in future
         if (targetNs > newest.receiveTimestamp_ns) {
+            // prediction disabled -> use latest frame
             if (maxPredNs == 0) {
                 out = newest; 
                 out.receiveTimestamp_ns = newest.receiveTimestamp_ns;
                 out.hasVel = false; 
                 out.hasAngVel = false;
             }
+            // predict what the pose could be at future timestamp using extrapolation
             else {
                 const Pose& a = newest;
                 const Pose& b = (snap.size() > 1) ? snap[1] : newest;
                 const double dt = (std::max)(1e-6, (double)(a.receiveTimestamp_ns - b.receiveTimestamp_ns) / 1e9);
                 const double extra = (std::min)((double)maxPredNs / 1e9, (double)(targetNs - a.receiveTimestamp_ns) / 1e9);
+                const uint64_t extraNs = (uint64_t)std::llround(extra * 1e9);
+                const uint64_t poseTimeNs = a.receiveTimestamp_ns + extraNs;
+
                 out = a;
                 out.p = { a.p[0] + (a.p[0] - b.p[0]) / dt * extra,
                           a.p[1] + (a.p[1] - b.p[1]) / dt * extra,
                           a.p[2] + (a.p[2] - b.p[2]) / dt * extra };
                 auto wxyz = posemath::angVelBetween(b.q, a.q, dt);
+
+                std::array<double, 3> halfStep = {
+                    0.5 * wxyz[0] * extra,
+                    0.5 * wxyz[1] * extra,
+                    0.5 * wxyz[2] * extra,
+                };
+                auto dq = posemath::qExp(halfStep);
+                out.q = q_normalize(posemath::qMul(a.q, dq));
                 out.w = wxyz; 
                 out.hasAngVel = true;
                 out.v = { (a.p[0] - b.p[0]) / dt, (a.p[1] - b.p[1]) / dt, (a.p[2] - b.p[2]) / dt }; out.hasVel = true;
-                out.receiveTimestamp_ns = targetNs;
+                out.receiveTimestamp_ns = poseTimeNs;
 
                 if (telem) telem->mark_prediction();
             }
+        // targetNs in older history than we have frames (should not occur) -> freeze or use oldest frame
         } else if (targetNs <= oldest.receiveTimestamp_ns) {
+            // if we ever outputted a frame to varjo, use it
             if (lastOutOpt) {
                 out = *lastOutOpt; 
                 out.receiveTimestamp_ns = targetNs;
                 out.hasVel = false; 
                 out.hasAngVel = false;
+            // otherwise use oldest frame
             } else {
                 out = oldest; 
                 out.receiveTimestamp_ns = targetNs;
             }
+        // targetNs is in between two existing frames -> interpolate
         } else {
+            // find two surrounding frames
             Pose s0 = newest, s1 = newest; 
             bool found = false;
             for (size_t i = 0; i + 1 < snap.size(); ++i) {
@@ -156,16 +178,20 @@ public:
                     break;
                 }
             }
+            // none found -> use oldest frame
             if (!found) {
                 out = oldest; 
                 out.receiveTimestamp_ns = targetNs;
             }
+            // surrounding frames found, saved in s0 and s1
             else {
                 const double dt = (std::max)(1e-6, (double)(s1.receiveTimestamp_ns - s0.receiveTimestamp_ns) / 1e9);
                 const double vx = (s1.p[0] - s0.p[0]) / dt, vy = (s1.p[1] - s0.p[1]) / dt, vz = (s1.p[2] - s0.p[2]) / dt;
                 const double speed = std::sqrt(vx * vx + vy * vy + vz * vz);
                 auto omg = posemath::angVelBetween(s0.q, s1.q, dt);
                 const double omega = std::sqrt(omg[0] * omg[0] + omg[1] * omg[1] + omg[2] * omg[2]);
+
+                // if the movement is two extreme and clamping enabled -> clamp
                 if (clamp_.enabled && (speed > clamp_.maxSpeed || omega > clamp_.maxOmega)) {
 
                     if (telem) telem->mark_clamp();
@@ -173,13 +199,13 @@ public:
                     out.receiveTimestamp_ns = targetNs;
                     out.hasVel = false;
                     out.hasAngVel = false;
-                    if (telem) telem->mark_resample();
                     return true;
                 }
+                // interpolate
                 const double span = dt;
                 const double u = (double)(targetNs - s0.receiveTimestamp_ns) / 1e9 / span;
                 out.p = posemath::lerpP(s0.p, s1.p, u);
-                out.q = q_normalize(posemath::slerpQ(s0.q, s1.q, u));
+                out.q = posemath::slerpQ(s0.q, s1.q, u);
                 out.receiveTimestamp_ns = stampToReq ? reqTimeNs : targetNs;
                 out.hasVel = true; 
                 out.v = { vx, vy, vz };

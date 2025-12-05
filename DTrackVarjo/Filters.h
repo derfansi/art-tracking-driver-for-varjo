@@ -96,8 +96,8 @@ public:
         if (deadb_.enabled && io.hasVel) {
             auto dead = [](double x, double eps) { return (std::fabs(x) < eps) ? 0.0 : x; };
             io.v = { dead(io.v[0], deadb_.vThresh), dead(io.v[1], deadb_.vThresh), dead(io.v[2], deadb_.vThresh) };
+            if (telem) telem->mark_deadband();
         }
-        if (telem) telem->mark_deadband();
 
         if (euro_.enabled) {
             if (!haveFiltered_) {
@@ -205,8 +205,9 @@ public:
                 stillLocked_ = false; 
                 stillSince_ = 0;
             }
+
+            if (telem) telem->mark_stillness();
         }
-        if (telem) telem->mark_stillness();
 
         if (!outCfg_.publishVelocities) { 
             io.hasVel = false; 
