@@ -284,7 +284,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
     readDouble("clamp.maxSpeed_mps", clamp.maxSpeed);
     { 
         double om_dps; 
-        if (readDouble("clamp.maxOmega_dps", om_dps)) clamp.maxOmega = om_dps * (posemath::kPI / 180.0); 
+        if (readDouble("clamp.maxOmega_dps", om_dps)) clamp.maxOmega = om_dps * (kPI / 180.0); 
     }
 
     // Deadband
@@ -294,7 +294,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         double v_mmps; 
         if (readDouble("deadband.vThresh_mmps", v_mmps)) deadb.vThresh = v_mmps / 1000.0;
         double w_dps;  
-        if (readDouble("deadband.wThresh_degps", w_dps))  deadb.wThresh = w_dps * (posemath::kPI / 180.0);
+        if (readDouble("deadband.wThresh_degps", w_dps))  deadb.wThresh = w_dps * (kPI / 180.0);
     }
 
     // One-Euro
@@ -316,7 +316,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         double v_mmps; 
         if (readDouble("still.vThresh_mmps", v_mmps)) still.vThresh = v_mmps / 1000.0;
         double w_dps;  
-        if (readDouble("still.wThresh_degps", w_dps)) still.wThresh = w_dps * (posemath::kPI / 180.0);
+        if (readDouble("still.wThresh_degps", w_dps)) still.wThresh = w_dps * (kPI / 180.0);
     }
 
     // Output

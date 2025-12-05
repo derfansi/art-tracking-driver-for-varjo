@@ -48,14 +48,12 @@ public:
 
             const Pose* prev = (snap.size() > 1) ? &snap[1] : (lastOutOpt ? lastOutOpt : nullptr);
             if (prev) {
-                const double dt = (std::max)(1e-6, (double)(newest.receiveTimestamp_ns - prev->receiveTimestamp_ns) / 1e9);
-                out.v = { (newest.p[0] - prev->p[0]) / dt,
-                          (newest.p[1] - prev->p[1]) / dt,
-                          (newest.p[2] - prev->p[2]) / dt };
-                auto w = posemath::angVelBetween(prev->q, newest.q, dt);
+                const double dt = dt_seconds(newest.receiveTimestamp_ns, prev->receiveTimestamp_ns);
+                out.v = linearVel(newest, *prev, dt);
+                auto w = angVelBetween(prev->q, newest.q, dt);
                 if (clamp_.enabled) {
-                    out.v = posemath::clampMagnitude(out.v, clamp_.maxSpeed);
-                    w = posemath::clampMagnitude(w, clamp_.maxOmega);
+                    out.v = clampMagnitude(out.v, clamp_.maxSpeed);
+                    w = clampMagnitude(w, clamp_.maxOmega);
                 }
                 out.w = w; 
                 out.hasVel = true;
@@ -64,13 +62,11 @@ public:
 
                 const double dtPred = (std::max)(0.0, res_.maxPredict_s);
                 if (dtPred > 0.0) {
-                    out.p = { newest.p[0] + out.v[0] * dtPred,
-                              newest.p[1] + out.v[1] * dtPred,
-                              newest.p[2] + out.v[2] * dtPred };
+                    out.p = linearVel(newest, out, dtPred);
                     const std::array<double, 3> halfStep = { 0.5 * out.w[0] * dtPred,
                                                             0.5 * out.w[1] * dtPred,
                                                             0.5 * out.w[2] * dtPred };
-                    out.q = q_normalize(posemath::qMul(newest.q, posemath::qExp(halfStep)));
+                    out.q = q_normalize(qMul(newest.q, qExp(halfStep)));
                     const uint64_t predNs = (uint64_t)std::llround(dtPred * 1e9);
                     out.receiveTimestamp_ns = stampToReq ? (reqTimeNs + predNs) : (newest.receiveTimestamp_ns + predNs);
                     if (telem) telem->mark_prediction();
@@ -125,7 +121,7 @@ public:
             else {
                 const Pose& a = newest;
                 const Pose& b = (snap.size() > 1) ? snap[1] : newest;
-                const double dt = (std::max)(1e-6, (double)(a.receiveTimestamp_ns - b.receiveTimestamp_ns) / 1e9);
+                const double dt = dt_seconds(a.receiveTimestamp_ns, b.receiveTimestamp_ns);
                 const double extra = (std::min)((double)maxPredNs / 1e9, (double)(targetNs - a.receiveTimestamp_ns) / 1e9);
                 const uint64_t extraNs = (uint64_t)std::llround(extra * 1e9);
                 const uint64_t poseTimeNs = a.receiveTimestamp_ns + extraNs;
@@ -134,15 +130,15 @@ public:
                 out.p = { a.p[0] + (a.p[0] - b.p[0]) / dt * extra,
                           a.p[1] + (a.p[1] - b.p[1]) / dt * extra,
                           a.p[2] + (a.p[2] - b.p[2]) / dt * extra };
-                auto wxyz = posemath::angVelBetween(b.q, a.q, dt);
+                auto wxyz = angVelBetween(b.q, a.q, dt);
 
                 std::array<double, 3> halfStep = {
                     0.5 * wxyz[0] * extra,
                     0.5 * wxyz[1] * extra,
                     0.5 * wxyz[2] * extra,
                 };
-                auto dq = posemath::qExp(halfStep);
-                out.q = q_normalize(posemath::qMul(a.q, dq));
+                auto dq = qExp(halfStep);
+                out.q = q_normalize(qMul(a.q, dq));
                 out.w = wxyz; 
                 out.hasAngVel = true;
                 out.v = { (a.p[0] - b.p[0]) / dt, (a.p[1] - b.p[1]) / dt, (a.p[2] - b.p[2]) / dt }; out.hasVel = true;
@@ -185,10 +181,10 @@ public:
             }
             // surrounding frames found, saved in s0 and s1
             else {
-                const double dt = (std::max)(1e-6, (double)(s1.receiveTimestamp_ns - s0.receiveTimestamp_ns) / 1e9);
+                const double dt = dt_seconds(s1.receiveTimestamp_ns, s0.receiveTimestamp_ns);
                 const double vx = (s1.p[0] - s0.p[0]) / dt, vy = (s1.p[1] - s0.p[1]) / dt, vz = (s1.p[2] - s0.p[2]) / dt;
                 const double speed = std::sqrt(vx * vx + vy * vy + vz * vz);
-                auto omg = posemath::angVelBetween(s0.q, s1.q, dt);
+                auto omg = angVelBetween(s0.q, s1.q, dt);
                 const double omega = std::sqrt(omg[0] * omg[0] + omg[1] * omg[1] + omg[2] * omg[2]);
 
                 // if the movement is two extreme and clamping enabled -> clamp
@@ -204,8 +200,8 @@ public:
                 // interpolate
                 const double span = dt;
                 const double u = (double)(targetNs - s0.receiveTimestamp_ns) / 1e9 / span;
-                out.p = posemath::lerpP(s0.p, s1.p, u);
-                out.q = posemath::slerpQ(s0.q, s1.q, u);
+                out.p = lerpP(s0.p, s1.p, u);
+                out.q = slerpQ(s0.q, s1.q, u);
                 out.receiveTimestamp_ns = stampToReq ? reqTimeNs : targetNs;
                 out.hasVel = true; 
                 out.v = { vx, vy, vz };

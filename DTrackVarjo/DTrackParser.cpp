@@ -118,11 +118,11 @@ bool DTrack::parse(std::string_view packet, int wantedId0, Pose& out, std::strin
             std::swap(r12, r21); 
             std::swap(r13, r31); 
             std::swap(r23, r32);
-            out.q = posemath::quatFromR(r11, r12, r13, r21, r22, r23, r31, r32, r33);
+            out.q = quatFromR(r11, r12, r13, r21, r22, r23, r31, r32, r33);
             if (dbg) *dbg = "parsed 6d (matrix path)";
             return true;
         } else {
-            out.q = posemath::quatFromEulerDegXYZ(ex_deg, ey_deg, ez_deg);
+            out.q = quatFromEulerDegXYZ(ex_deg, ey_deg, ez_deg);
             if (dbg) *dbg = "parsed 6d (euler fallback)";
             return true;
         }

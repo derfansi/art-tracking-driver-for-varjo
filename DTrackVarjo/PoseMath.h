@@ -4,9 +4,10 @@
 #include <cmath>
 #include "PoseType.h"
 
-namespace posemath {
+namespace {
 
     constexpr double kPI = 3.14159265358979323846;
+    constexpr double kMinDt = 1e-6;
 
     inline std::array<double, 4> slerpQ(const std::array<double, 4>& a, const std::array<double, 4>& b, double t) {
         double aw = a[0], ax = a[1], ay = a[2], az = a[3];
@@ -141,5 +142,17 @@ namespace posemath {
         double y = cx * sy * cz - sx * cy * sz;
         double z = cx * cy * sz + sx * sy * cz;
         return q_normalize({ w,x,y,z });
+    }
+
+    inline double dt_seconds(uint64_t t_ns_new, uint64_t t_ns_old) {
+        return (std::max)(kMinDt, (double)(t_ns_new - t_ns_old) / 1e9);
+    }
+
+    inline std::array<double, 3> linearVel(const Pose& a, const Pose& b, double dt) {
+        return {
+            (a.p[0] - b.p[0]) / dt,
+            (a.p[1] - b.p[1]) / dt,
+            (a.p[2] - b.p[2]) / dt
+        };
     }
 }
