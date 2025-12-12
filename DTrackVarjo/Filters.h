@@ -4,6 +4,7 @@
 #include "PoseType.h"
 #include "PoseMath.h"
 #include "Telemetry.h"
+#include "OneEuroFilter.h"
 
 struct DeadbandCfg {
     bool   enabled = true;
@@ -107,7 +108,7 @@ public:
 
         // apply 1Eur if enabled -> fast movements, less smoothing; slow movements, more smoothing (less jitter)
         if (euro_.enabled) {
-            // first frame: don't filter yet but setup with first frame
+            // first frame: don't filter yet but setup with info from first frame
             if (!haveFiltered_) {
                 filtered_ = io;
                 haveFiltered_ = true;

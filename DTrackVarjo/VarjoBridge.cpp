@@ -78,10 +78,12 @@ static inline void appendCsvLine(std::string& s, const PipelineTrace* tr, int64_
     s.append(buf);
 
     if (outOpt) {
+        std::snprintf(buf, sizeof(buf), "%llu,", (unsigned long long)outOpt->receiveTimestamp_ns);
+        s.append(buf);
         appendPoseCsv(s, *outOpt, "o_");
     }
     else {
-        s.append("0,0,0,0,0,0,0");
+        s.append("0,0,0,0,0,0,0,0");
     }
 }
 
@@ -342,7 +344,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         "d_px,d_py,d_pz,d_qw,d_qx,d_qy,d_qz,"
         "recv_ts_ns,"
         "ts_resample_ns,ts_clamp_ns,ts_prediction_ns,ts_adaptive_ns,ts_deadband_ns,ts_oneeuro_ns,ts_still_ns,"
-        "varjo_frameNo,varjo_getHMDPose_ts_ns,varjo_reqTimeNs,"
+        "varjo_frameNo,varjo_getHMDPose_ts_ns,varjo_reqTimeNs,targetTimeNs"
         "o_px,o_py,o_pz,o_qw,o_qx,o_qy,o_qz";
 
     (void)st->csv.open("C:\\temp\\art_varjo_tracking_log.csv", header, 256, 10'000'000'000ull);
