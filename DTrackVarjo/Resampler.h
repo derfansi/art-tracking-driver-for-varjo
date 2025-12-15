@@ -1,5 +1,8 @@
 #pragma once
 #include <vector>
+#include <array>
+#include <cmath>
+#include <algorithm>
 #include <cstdint>
 #include "PoseType.h"
 #include "PoseMath.h"
@@ -9,7 +12,7 @@ struct ResampleCfg {
     bool   enabled = true;
     bool   adaptive = true;
     double lookback_s = 0.012;
-    double maxPredict_s = 0.004;
+    double maxPredict_s = 0.03;
     double emaAlpha = 0.10;
     double safetyCap_s = 0.015;
 };
@@ -120,28 +123,62 @@ public:
             // predict what the pose could be at future timestamp using extrapolation
             else {
                 const Pose& a = newest;
-                const Pose& b = (snap.size() > 1) ? snap[1] : newest;
+                const Pose& b = (snap.size() > 1) ? snap[1] : newest; 
                 const double dt = dt_seconds(a.receiveTimestamp_ns, b.receiveTimestamp_ns);
-                const double extra = (std::min)((double)maxPredNs / 1e9, (double)(targetNs - a.receiveTimestamp_ns) / 1e9);
+                if (!(dt > 1e-6)) {
+                    // keine sinnvolle Ableitung möglich -> kein Predict
+                    out = a;
+                    out.receiveTimestamp_ns = stampToReq ? reqTimeNs : a.receiveTimestamp_ns;
+                    out.hasVel = false;
+                    out.hasAngVel = false;
+                    return true;
+                }
+
+                const double extra = (std::min)((double)maxPredNs / 1e9,
+                    (double)(targetNs - a.receiveTimestamp_ns) / 1e9);
                 const uint64_t extraNs = (uint64_t)std::llround(extra * 1e9);
                 const uint64_t poseTimeNs = a.receiveTimestamp_ns + extraNs;
 
-                out = a;
-                out.p = { a.p[0] + (a.p[0] - b.p[0]) / dt * extra,
-                          a.p[1] + (a.p[1] - b.p[1]) / dt * extra,
-                          a.p[2] + (a.p[2] - b.p[2]) / dt * extra };
-                auto wxyz = angVelBetween(b.q, a.q, dt);
-
-                std::array<double, 3> halfStep = {
-                    0.5 * wxyz[0] * extra,
-                    0.5 * wxyz[1] * extra,
-                    0.5 * wxyz[2] * extra,
+                std::array<double, 3> vRaw = {
+                    (a.p[0] - b.p[0]) / dt,
+                    (a.p[1] - b.p[1]) / dt,
+                    (a.p[2] - b.p[2]) / dt
                 };
-                auto dq = qExp(halfStep);
-                out.q = q_normalize(qMul(a.q, dq));
-                out.w = wxyz; 
-                out.hasAngVel = true;
-                out.v = { (a.p[0] - b.p[0]) / dt, (a.p[1] - b.p[1]) / dt, (a.p[2] - b.p[2]) / dt }; out.hasVel = true;
+                std::array<double, 3> wRaw = angVelBetween(b.q, a.q, dt);
+
+                if (!finite3(vRaw) || !finite3(wRaw)) {
+                    out = a;
+                    out.receiveTimestamp_ns = poseTimeNs;
+                    out.hasVel = false;
+                    out.hasAngVel = false;
+                    return true;
+                }
+
+                auto vClamped = clamp_.enabled ? clampMagnitude(vRaw, clamp_.maxSpeed) : vRaw;
+                auto wClamped = clamp_.enabled ? clampMagnitude(wRaw, clamp_.maxOmega) : wRaw;
+
+                if (telem && clamp_.enabled &&
+                    (vecLen3(vRaw) > clamp_.maxSpeed || vecLen3(wRaw) > clamp_.maxOmega)) {
+                    telem->mark_clamp();
+                }
+
+                out = a;
+
+                // Position via vClamped
+                out.p = { a.p[0] + vClamped[0] * extra,
+                          a.p[1] + vClamped[1] * extra,
+                          a.p[2] + vClamped[2] * extra };
+
+                // Rotation via wClamped (in rad/s)
+                std::array<double, 3> halfStep = {
+                    0.5 * wClamped[0] * extra,
+                    0.5 * wClamped[1] * extra,
+                    0.5 * wClamped[2] * extra
+                };
+                out.q = q_normalize(qMul(a.q, qExp(halfStep)));
+
+                out.hasVel = true;     out.v = vClamped;
+                out.hasAngVel = true;  out.w = wClamped;
                 out.receiveTimestamp_ns = poseTimeNs;
 
                 if (telem) telem->mark_prediction();
@@ -182,31 +219,50 @@ public:
             // surrounding frames found, saved in s0 and s1
             else {
                 const double dt = dt_seconds(s1.receiveTimestamp_ns, s0.receiveTimestamp_ns);
-                const double vx = (s1.p[0] - s0.p[0]) / dt, vy = (s1.p[1] - s0.p[1]) / dt, vz = (s1.p[2] - s0.p[2]) / dt;
-                const double speed = std::sqrt(vx * vx + vy * vy + vz * vz);
-                auto omg = angVelBetween(s0.q, s1.q, dt);
-                const double omega = std::sqrt(omg[0] * omg[0] + omg[1] * omg[1] + omg[2] * omg[2]);
 
-                // if the movement is two extreme and clamping enabled -> clamp
-                if (clamp_.enabled && (speed > clamp_.maxSpeed || omega > clamp_.maxOmega)) {
-
-                    if (telem) telem->mark_clamp();
-                    out = (lastOutOpt ? *lastOutOpt : s0);
-                    out.receiveTimestamp_ns = targetNs;
+                // dt-Guard: wenn dt kaputt/zu klein ist, lieber "nearest" statt explodierende v/w
+                if (!(dt > 1e-6)) {
+                    out = s1;
+                    out.receiveTimestamp_ns = stampToReq ? reqTimeNs : targetNs;
                     out.hasVel = false;
                     out.hasAngVel = false;
                     return true;
                 }
-                // interpolate
-                const double span = dt;
-                const double u = (double)(targetNs - s0.receiveTimestamp_ns) / 1e9 / span;
+
+                // u lieber direkt aus ns (robuster als /span in Sekunden)
+                double u = (double)(targetNs - s0.receiveTimestamp_ns) /
+                    (double)(s1.receiveTimestamp_ns - s0.receiveTimestamp_ns);
+                u = std::clamp(u, 0.0, 1.0);
+
+                // Pose immer interpolieren
                 out.p = lerpP(s0.p, s1.p, u);
                 out.q = slerpQ(s0.q, s1.q, u);
                 out.receiveTimestamp_ns = stampToReq ? reqTimeNs : targetNs;
-                out.hasVel = true; 
-                out.v = { vx, vy, vz };
-                out.hasAngVel = true; 
-                out.w = omg;
+
+                // v/w schätzen
+                std::array<double, 3> vRaw = {
+                    (s1.p[0] - s0.p[0]) / dt,
+                    (s1.p[1] - s0.p[1]) / dt,
+                    (s1.p[2] - s0.p[2]) / dt
+                };
+                std::array<double, 3> wRaw = angVelBetween(s0.q, s1.q, dt);
+
+                if (!finite3(vRaw) || !finite3(wRaw)) {
+                    out.hasVel = false;
+                    out.hasAngVel = false;
+                    return true;
+                }
+
+                // clamp (skalieren statt freeze)
+                auto vClamped = clamp_.enabled ? clampMagnitude(vRaw, clamp_.maxSpeed) : vRaw;
+                auto wClamped = clamp_.enabled ? clampMagnitude(wRaw, clamp_.maxOmega) : wRaw;
+
+                if (telem && clamp_.enabled && (vecLen3(vRaw) > clamp_.maxSpeed || vecLen3(wRaw) > clamp_.maxOmega)) {
+                    telem->mark_clamp();
+                }
+
+                out.hasVel = true; out.v = vClamped;
+                out.hasAngVel = true; out.w = wClamped;
             }
         }
 

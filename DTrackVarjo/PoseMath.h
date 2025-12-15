@@ -155,4 +155,7 @@ namespace {
             (a.p[2] - b.p[2]) / dt
         };
     }
+    static inline bool finite3(const std::array<double, 3>& v) {
+        return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+    }
 }

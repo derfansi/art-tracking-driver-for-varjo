@@ -268,7 +268,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
     readBool("enableResample", res.enabled);
     readBool("resample.adaptive", res.adaptive);
     if (readDoubleMs("resample.lookback_ms", res.lookback_s)) res.lookback_s = std::clamp(res.lookback_s, 0.0, 0.050);
-    if (readDoubleMs("resample.maxPredict_ms", res.maxPredict_s)) res.maxPredict_s = std::clamp(res.maxPredict_s, 0.0, 0.010);
+    if (readDoubleMs("resample.maxPredict_ms", res.maxPredict_s)) res.maxPredict_s = std::clamp(res.maxPredict_s, 0.0, 0.03);
     readDouble("resample.emaAlpha", res.emaAlpha);
     { 
         double cap_ms; 

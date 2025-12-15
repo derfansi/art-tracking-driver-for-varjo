@@ -91,15 +91,22 @@ void DTrackReceiver::threadMain()
 		Pose pose{};
 
 		if (DTrack::parse(std::string_view(acc), cfg.bodyId, pose, &dbg)) {
-			pose.receiveTimestamp_ns = MonotonicClock::now_ns(); //arrival time with local clock
+
+			uint64_t tArrive = MonotonicClock::now_ns();
+
+			uint64_t tPose = tArrive;
+			uint64_t latNs = (uint64_t)pose.meta.ts2_latency_us * 1000ull;
+
+			if (tPose > latNs) tPose -= latNs;
 
 			//make sure no older packets are pushed / discard them if they arrive too late
 			static uint64_t lastTns = 0;
-			if (pose.receiveTimestamp_ns > lastTns) {
+			if (tPose <= lastTns) tPose = lastTns + 1;
 
-				ring.push(pose);
-				lastTns = pose.receiveTimestamp_ns;
-			}
+			pose.receiveTimestamp_ns = tPose;
+			lastTns = tPose;
+			ring.push(pose);
+			
 		} else {
 
 			static int ageCtr = 0;

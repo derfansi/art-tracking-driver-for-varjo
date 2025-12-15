@@ -33,6 +33,27 @@ public:
         return count;
     }
 
+    size_t snapshot_since(std::vector<Pose>& out, uint64_t minTimestampNs, size_t maxCount = 128) const
+    {
+        std::shared_lock lk(mu);
+
+        out.clear();
+        const size_t nMax = (std::min)(count, maxCount);
+        out.reserve(nMax);
+
+        for (size_t i = 0; i < nMax; ++i) {
+            size_t idx = (head + buf.size() - i) % buf.size();
+            const Pose& s = buf[idx];
+
+            // da wir von newest -> oldest laufen, können wir beim ersten "zu alt" abbrechen
+            if (s.receiveTimestamp_ns < minTimestampNs)
+                break;
+
+            out.push_back(s);
+        }
+        return out.size();
+    }
+
     bool empty() const { std::shared_lock lk(mu); return count == 0; }
 private:
     mutable std::shared_mutex mu;

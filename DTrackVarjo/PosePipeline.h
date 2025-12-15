@@ -25,7 +25,11 @@ public:
     }
 
     bool sampleAndFilter(const PoseRing& ring, uint64_t reqTimeNs, Pose& out, PipelineTelemetry* telem = nullptr) {
-        if (ring.snapshot_into(scratch_) == 0) return false;
+        const uint64_t windowNs = 80'000'000ull; // 100 ms
+        const uint64_t minTs = (reqTimeNs > windowNs) ? (reqTimeNs - windowNs) : 0;
+
+        if (ring.snapshot_since(scratch_, minTs, 256) == 0)
+            return false;
 
         if (telem && telem->trace && !scratch_.empty()) {
             const Pose& raw = scratch_[0];

@@ -1,6 +1,9 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <algorithm>
+#include <cmath>
 #include "PoseType.h"
 #include "PoseMath.h"
 #include "Telemetry.h"
@@ -37,39 +40,54 @@ struct OutputCfg {
 };
 
 struct OneEuro1D {
-    double xhat = 0.0;
-    double dxhat = 0.0;
-    bool   has = false;
+    // verifizierter Filter (heap, damit kein Copy/Double-Free)
+    std::unique_ptr<OneEuroFilter> impl;
 
+    // gespeicherte Parameter (damit reset/prime wieder aufbauen kann)
     double minCut = 1.8;
     double beta = 0.01;
     double dCut = 1.0;
 
-    static inline double alpha(double cutoff, double dt) {
-        if (dt <= 1e-6) dt = 1e-6;
-        const double r = 2.0 * kPI * cutoff * dt;
-        return r / (r + 1.0);
-    }
-    void setParams(double minCutoff, double beta_, double dCutoff) {
-        minCut = minCutoff; 
-        beta = beta_; 
+    // Start-Frequenz für den Filter (wird pro Sample überschrieben via setFrequency)
+    double initFreqHz = 120.0;
+
+    OneEuro1D() = default;
+
+    // wichtig: nicht kopierbar (OneEuroFilter enthält Raw Pointer)
+    OneEuro1D(const OneEuro1D&) = delete;
+    OneEuro1D& operator=(const OneEuro1D&) = delete;
+
+    // move ist ok (unique_ptr ist moveable)
+    OneEuro1D(OneEuro1D&&) = default;
+    OneEuro1D& operator=(OneEuro1D&&) = default;
+
+    void setParams(double minCutoff, double beta_, double dCutoff, double freqHz = 120.0) {
+        minCut = minCutoff;
+        beta = beta_;
         dCut = dCutoff;
+        initFreqHz = freqHz;
+        // neu aufbauen -> reset + neue Parameter
+        impl = std::make_unique<OneEuroFilter>(initFreqHz, minCut, beta, dCut);
     }
+
+    void resetState() {
+        impl = std::make_unique<OneEuroFilter>(initFreqHz, minCut, beta, dCut);
+    }
+
+    // einmalig initialisieren ("erste Messung" setzen)
+    void prime(double x) {
+        if (!impl) resetState();
+        (void)impl->filter(x, UndefinedTime);  // erste Ausgabe = x, Zustand wird initialisiert
+    }
+
+    // deine alte Signatur bleibt: filter(x, dt)
     double filter(double x, double dt) {
+        if (!impl) resetState();
         if (dt <= 1e-6) dt = 1e-6;
-        if (!has) { 
-            xhat = x; 
-            dxhat = 0.0; 
-            has = true; 
-            return xhat; 
-        }
-        const double dx = (x - xhat) / dt;
-        const double a_d = alpha(dCut, dt);
-        dxhat = a_d * dx + (1.0 - a_d) * dxhat;
-        const double cutoff = minCut + beta * std::fabs(dxhat);
-        const double a_x = alpha(cutoff, dt);
-        xhat = a_x * x + (1.0 - a_x) * xhat;
-        return xhat;
+        // du clampst dt ohnehin in PoseFilterChain (dtMin/dtMax),
+        // hier nur ein safety-net:
+        impl->setFrequency(1.0 / dt);
+        return impl->filter(x, UndefinedTime);
     }
 };
 
@@ -84,15 +102,14 @@ public:
         for (int i = 0; i < 3; ++i) rot1e_[i].setParams(euro_.rotMinCut, euro_.rotBeta, euro_.rotDCut);
     }
     void reset() {
+        dtHistCount_ = 0;
+        dtHistIdx_ = 0;
+        dtHist_.fill(0.0);
         haveFiltered_ = false;
         stillLocked_ = false;
         stillSince_ = 0;
         for (int i = 0; i < 3; ++i) {
-            pos1e_[i] = OneEuro1D{};
             pos1e_[i].setParams(euro_.posMinCut, euro_.posBeta, euro_.posDCut);
-        }
-        for (int i = 0; i < 3; ++i) {
-            rot1e_[i] = OneEuro1D{};
             rot1e_[i].setParams(euro_.rotMinCut, euro_.rotBeta, euro_.rotDCut);
         }
     }
@@ -113,18 +130,17 @@ public:
                 filtered_ = io;
                 haveFiltered_ = true;
                 for (int i = 0; i < 3; ++i) { 
-                    pos1e_[i].xhat = io.p[i]; 
-                    pos1e_[i].dxhat = 0.0; 
-                    pos1e_[i].has = true; 
+                    pos1e_[i].prime(io.p[i]);
+                    rot1e_[i].prime(0.0);
                 }
             }
             // all other frames: perform 1Eur
             else {
                 // linear filtering
-                double dt = dt_seconds(io.receiveTimestamp_ns, filtered_.receiveTimestamp_ns);
+                double dtRaw = dt_seconds(io.receiveTimestamp_ns, filtered_.receiveTimestamp_ns);
 
-                const double dtMin = 1.0 / 240.0, dtMax = 1.0 / 30.0;
-                dt = std::clamp(dt, dtMin, dtMax);
+                push_dt_(dtRaw);
+                double dt = clamp_dt_adaptive_(dtRaw);
 
                 Pose f = io;
                 for (int i = 0; i < 3; ++i)
@@ -139,9 +155,6 @@ public:
                     qd[3] = -qd[3]; 
                 }
                 auto r = qLog(qd);
-
-                const double a_d = OneEuro1D::alpha(euro_.rotDCut, dt);
-                double wmag = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) / dt;
 
                 for (int i = 0; i < 3; ++i)
                     r[i] = rot1e_[i].filter(r[i], dt);
@@ -177,7 +190,8 @@ public:
             }
               // fallback: from last outputted frame
             else if (lastOutOpt) {
-                const double dt = dt_seconds(io.receiveTimestamp_ns, lastOutOpt->receiveTimestamp_ns);
+                double dt = dt_seconds(io.receiveTimestamp_ns, lastOutOpt->receiveTimestamp_ns);
+                if (dt <= 1e-6) dt = 1e-6;
                 vmag = std::sqrt(
                     std::pow((io.p[0] - lastOutOpt->p[0]) / dt, 2) +
                     std::pow((io.p[1] - lastOutOpt->p[1]) / dt, 2) +
@@ -241,4 +255,61 @@ private:
 
     bool      stillLocked_ = false;
     uint64_t  stillSince_ = 0;
+
+    // --- Adaptive dt clamp (median-based) ---
+    static constexpr int kDtWin = 64;
+    std::array<double, kDtWin> dtHist_{};
+    int dtHistCount_ = 0;
+    int dtHistIdx_ = 0;
+
+    // ART ist 500 Hz => erwartetes dt ~ 2ms
+    double dtFallback_ = 1.0 / 500.0;
+
+    // Absolute Schutzplanken (damit Varjo-Requests o.Ä. die Statistik nicht kaputt machen)
+    double dtAbsMin_ = 0.0005; // 0.5 ms
+    double dtAbsMax_ = 0.0200; // 20 ms
+
+    void push_dt_(double dt) {
+        if (!std::isfinite(dt)) return;
+        // nur plausible Sensor-dt-Werte sammeln
+        if (dt < dtAbsMin_ || dt > dtAbsMax_) return;
+
+        dtHist_[dtHistIdx_] = dt;
+        dtHistIdx_ = (dtHistIdx_ + 1) % kDtWin;
+        dtHistCount_ = (std::min)(dtHistCount_ + 1, kDtWin);
+    }
+
+    double median_dt_() const {
+        if (dtHistCount_ <= 0) return dtFallback_;
+
+        std::array<double, kDtWin> tmp = dtHist_;
+        auto begin = tmp.begin();
+        auto end = begin + dtHistCount_;
+        auto mid = begin + dtHistCount_ / 2;
+
+        std::nth_element(begin, mid, end);
+        double med = *mid;
+
+        // optional: exakter Median für gerade Count (mit zweitem nth_element)
+        if ((dtHistCount_ % 2) == 0) {
+            auto mid2 = begin + (dtHistCount_ / 2 - 1);
+            std::nth_element(begin, mid2, end);
+            med = 0.5 * (med + *mid2);
+        }
+        return med;
+    }
+
+    double clamp_dt_adaptive_(double dtRaw) const {
+        if (!std::isfinite(dtRaw)) return dtFallback_;
+
+        const double med = median_dt_();
+        // relative Grenzen um Median
+        double dtMin = (std::max)(dtAbsMin_, 0.5 * med);
+        double dtMax = (std::min)(dtAbsMax_, 2.0 * med);
+
+        // falls es aus irgendeinem Grund invertiert
+        if (dtMin > dtMax) { dtMin = dtAbsMin_; dtMax = dtAbsMax_; }
+
+        return std::clamp(dtRaw, dtMin, dtMax);
+    }
 };
