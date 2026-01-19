@@ -145,7 +145,9 @@ namespace {
     }
 
     inline double dt_seconds(uint64_t t_ns_new, uint64_t t_ns_old) {
-        return (std::max)(kMinDt, (double)(t_ns_new - t_ns_old) / 1e9);
+        const int64_t dn = (int64_t)t_ns_new - (int64_t)t_ns_old;
+        if (dn <= 0) return kMinDt;
+        return (std::max)(kMinDt, (double)dn / 1e9);
     }
 
     inline std::array<double, 3> linearVel(const Pose& a, const Pose& b, double dt) {

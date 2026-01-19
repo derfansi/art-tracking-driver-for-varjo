@@ -57,12 +57,11 @@ static inline void appendCsvLine(std::string& s, const PipelineTrace* tr, int64_
         s.append(buf);
 
         std::snprintf(buf, sizeof(buf),
-            "%llu,%llu,%llu,%llu,%llu,%llu,%llu,",
+            "%llu,%llu,%llu,%llu,%llu,%llu,",
             (unsigned long long)tr->ts_resample_ns,
             (unsigned long long)tr->ts_clamp_ns,
             (unsigned long long)tr->ts_prediction_ns,
             (unsigned long long)tr->ts_adaptive_ns,
-            (unsigned long long)tr->ts_deadband_ns,
             (unsigned long long)tr->ts_oneeuro_ns,
             (unsigned long long)tr->ts_still_ns);
         s.append(buf);
@@ -100,6 +99,10 @@ struct PluginState {
 
     CsvLogger csv;
 
+    varjo_DevicePose lastPose{};
+    bool hasLastPose = false;
+    uint64_t lastPoseTimeNs = 0;
+
     std::atomic<int64_t> frameNo{ 0 };
 
     bool fillAndReturn(varjo_DevicePose& outPose, const Pose& out) {
@@ -115,6 +118,10 @@ struct PluginState {
             varjo_PoseFlags_Ok | varjo_PoseFlags_HasPosition | varjo_PoseFlags_HasRotation |
             (out.hasVel ? varjo_PoseFlags_HasVelocity : 0) |
             (out.hasAngVel ? varjo_PoseFlags_HasAngularVelocity : 0);
+
+        lastPose = outPose;
+        hasLastPose = true;
+        lastPoseTimeNs = MonotonicClock::now_ns();
         return true;
     }
 };
@@ -289,25 +296,12 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         if (readDouble("clamp.maxOmega_dps", om_dps)) clamp.maxOmega = om_dps * (kPI / 180.0); 
     }
 
-    // Deadband
-    DeadbandCfg deadb{};
-    readBool("enableDeadband", deadb.enabled);
-    {
-        double v_mmps; 
-        if (readDouble("deadband.vThresh_mmps", v_mmps)) deadb.vThresh = v_mmps / 1000.0;
-        double w_dps;  
-        if (readDouble("deadband.wThresh_degps", w_dps))  deadb.wThresh = w_dps * (kPI / 180.0);
-    }
-
     // One-Euro
     OneEuroCfg euro{};
     readBool("enableOneEuro", euro.enabled);
-    readDouble("oneEuro.posMinCut_hz", euro.posMinCut);
-    readDouble("oneEuro.posBeta", euro.posBeta);
-    readDouble("oneEuro.posDCut_hz", euro.posDCut);
-    readDouble("oneEuro.rotMinCut_hz", euro.rotMinCut);
-    readDouble("oneEuro.rotBeta", euro.rotBeta);
-    readDouble("oneEuro.rotDCut_hz", euro.rotDCut);
+    readDouble("oneEuro.minCut", euro.minCut);
+    readDouble("oneEuro.beta", euro.beta);
+    readDouble("oneEuro.dCut", euro.dCut);
 
     // Stillness
     StillnessCfg still{};
@@ -324,27 +318,17 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
     // Output
     OutputCfg out{};
     readBool("output.publishVelocities", out.publishVelocities);
-    readBool("output.stampToReq", out.stampToReq);
     st->outCfg = out;
 
     // configure pipeline
-    st->pipeline.configure(res, clamp, deadb, euro, still, out);
-
-    // log config
-    char msg[256];
-    std::snprintf(msg, sizeof(msg),
-        "[Cfg] res=%d lb=%.1fms pred=%.1fms adapt=%d ema=%.2f cap=%.1fms | clamp=%d v<=%.2f m/s w<=%.1f rad/s | 1euro=%d | dead=%d | still=%d | vel=%d stamp=%d",
-        (int)res.enabled, res.lookback_s * 1000.0, res.maxPredict_s * 1000.0, (int)res.adaptive, res.emaAlpha, res.safetyCap_s * 1000.0,
-        (int)clamp.enabled, clamp.maxSpeed, clamp.maxOmega,
-        (int)euro.enabled, (int)deadb.enabled, (int)still.enabled, (int)out.publishVelocities, (int)out.stampToReq);
-    logMsg(st, "%s", msg);
+    st->pipeline.configure(res, clamp, euro, still, out);
 
     const std::string header =
         "d_fr,d_ts_ns,d_latency_us,"
         "d_px,d_py,d_pz,d_qw,d_qx,d_qy,d_qz,"
         "recv_ts_ns,"
-        "ts_resample_ns,ts_clamp_ns,ts_prediction_ns,ts_adaptive_ns,ts_deadband_ns,ts_oneeuro_ns,ts_still_ns,"
-        "varjo_frameNo,varjo_getHMDPose_ts_ns,varjo_reqTimeNs,targetTimeNs"
+        "ts_resample_ns,ts_clamp_ns,ts_prediction_ns,ts_adaptive_ns,ts_oneeuro_ns,ts_still_ns,"
+        "varjo_frameNo,varjo_getHMDPose_ts_ns,varjo_reqTimeNs,targetTimeNs,"
         "o_px,o_py,o_pz,o_qw,o_qx,o_qy,o_qz";
 
     (void)st->csv.open("C:\\temp\\art_varjo_tracking_log.csv", header, 256, 10'000'000'000ull);
@@ -387,9 +371,27 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(varjo_PluginContext con
 
     Pose out{};
     if (!st->pipeline.sampleAndFilter(st->ring, (uint64_t)reqTimeNs, out, &telem)) {
-        std::memset(pose, 0, sizeof(*pose));
-        pose->timeStamp = reqTimeNs;
-        pose->poseFlags = varjo_PoseFlags_TrackingLost; 
+
+        const uint64_t now = MonotonicClock::now_ns();
+        const uint64_t holdNs = 300'000'000ull;
+        
+        if (st->hasLastPose && (now - st->lastPoseTimeNs) < holdNs) {
+            *pose = st->lastPose;
+            pose->timeStamp = reqTimeNs;
+            pose->confidence = 0.0;
+            pose->angularVelocity = { 0.0, 0.0, 0.0 };
+            pose->velocity = { 0.0,0.0,0.0 };
+            pose->poseFlags &= ~(varjo_PoseFlags_HasAngularVelocity | varjo_PoseFlags_HasVelocity);
+        }
+        else {
+
+            std::memset(pose, 0, sizeof(*pose));
+            pose->poseFlags = varjo_PoseFlags_TrackingLost;
+            pose->timeStamp = reqTimeNs;
+            pose->confidence = 0.0;
+            pose->rotation = { 1.0, 0.0, 0.0, 0.0 };
+        }
+
         pose->frameNo = st->frameNo.fetch_add(1);
 
         std::string line;

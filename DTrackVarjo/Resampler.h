@@ -8,6 +8,33 @@
 #include "PoseMath.h"
 #include "Telemetry.h"
 
+static inline double clamp01(double x) { return x < 0 ? 0 : (x > 1 ? 1 : x); }
+
+static inline double alpha_from_cutoff(double dt, double cutoff_hz) {
+    if (cutoff_hz <= 0.0) return 1.0;               // no filtering
+    const double tau = 1.0 / (2.0 * kPI * cutoff_hz);
+    return 1.0 / (1.0 + tau / dt);                  // in [0,1]
+}
+
+static inline std::array<double, 3> lerp3(const std::array<double, 3>& a,
+    const std::array<double, 3>& b,
+    double t) {
+    return { a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t };
+}
+
+// Low-pass on vec3 velocities (stateful)
+struct VelLP {
+    bool has = false;
+    std::array<double, 3> v = { 0,0,0 };
+    void reset() { has = false; v = { 0,0,0 }; }
+    std::array<double, 3> apply(const std::array<double, 3>& vin, double dt, double cutoff_hz) {
+        if (!has || dt <= 0) { has = true; v = vin; return v; }
+        double a = clamp01(alpha_from_cutoff(dt, cutoff_hz));
+        v = lerp3(v, vin, a);
+        return v;
+    }
+};
+
 struct ResampleCfg {
     bool   enabled = true;
     bool   adaptive = true;
@@ -36,9 +63,9 @@ public:
         res_ = r; 
         clamp_ = c; 
     }
-    void reset() { st_ = ResamplerState{}; }
+    void reset() { st_ = ResamplerState{}; v_lp_.reset(); w_lp_.reset(); }
 
-    bool resample(const std::vector<Pose>& snap, uint64_t reqTimeNs, bool stampToReq, Pose& out, const Pose* lastOutOpt, PipelineTelemetry* telem = nullptr)
+    bool resample(const std::vector<Pose>& snap, uint64_t reqTimeNs, Pose& out, const Pose* lastOutOpt, PipelineTelemetry* telem = nullptr)
     {
         if (snap.empty()) return false;
 
@@ -64,24 +91,24 @@ public:
 
 
                 const double dtPred = (std::max)(0.0, res_.maxPredict_s);
-                if (dtPred > 0.0) {
-                    out.p = linearVel(newest, out, dtPred);
+                if (dtPred > 0.0){
+                    out.p = { newest.p[0] + out.v[0] * dtPred,newest.p[1] + out.v[1] * dtPred,newest.p[2] + out.v[2] * dtPred };
                     const std::array<double, 3> halfStep = { 0.5 * out.w[0] * dtPred,
                                                             0.5 * out.w[1] * dtPred,
                                                             0.5 * out.w[2] * dtPred };
                     out.q = q_normalize(qMul(newest.q, qExp(halfStep)));
                     const uint64_t predNs = (uint64_t)std::llround(dtPred * 1e9);
-                    out.receiveTimestamp_ns = stampToReq ? (reqTimeNs + predNs) : (newest.receiveTimestamp_ns + predNs);
+                    out.receiveTimestamp_ns = newest.receiveTimestamp_ns + predNs;
                     if (telem) telem->mark_prediction();
                 }
                 else {
-                    out.receiveTimestamp_ns = stampToReq ? reqTimeNs : newest.receiveTimestamp_ns;
+                    out.receiveTimestamp_ns = newest.receiveTimestamp_ns;
                 }
             }
             else {
                 out.hasVel = false; 
                 out.hasAngVel = false;
-                out.receiveTimestamp_ns = stampToReq ? reqTimeNs : newest.receiveTimestamp_ns;
+                out.receiveTimestamp_ns = newest.receiveTimestamp_ns;
             }
             if (telem) telem->mark_resample();
             return true;
@@ -128,7 +155,7 @@ public:
                 if (!(dt > 1e-6)) {
                     // keine sinnvolle Ableitung möglich -> kein Predict
                     out = a;
-                    out.receiveTimestamp_ns = stampToReq ? reqTimeNs : a.receiveTimestamp_ns;
+                    out.receiveTimestamp_ns = a.receiveTimestamp_ns;
                     out.hasVel = false;
                     out.hasAngVel = false;
                     return true;
@@ -153,7 +180,6 @@ public:
                     out.hasAngVel = false;
                     return true;
                 }
-
                 auto vClamped = clamp_.enabled ? clampMagnitude(vRaw, clamp_.maxSpeed) : vRaw;
                 auto wClamped = clamp_.enabled ? clampMagnitude(wRaw, clamp_.maxOmega) : wRaw;
 
@@ -177,8 +203,10 @@ public:
                 };
                 out.q = q_normalize(qMul(a.q, qExp(halfStep)));
 
-                out.hasVel = true;     out.v = vClamped;
-                out.hasAngVel = true;  out.w = wClamped;
+                out.hasVel = true;     
+                out.v = vClamped;
+                out.hasAngVel = true;  
+                out.w = wClamped;
                 out.receiveTimestamp_ns = poseTimeNs;
 
                 if (telem) telem->mark_prediction();
@@ -211,7 +239,7 @@ public:
                     break;
                 }
             }
-            // none found -> use oldest frame
+            // none found -> use oldest frame, should not happen cause already checked in earlier conditions
             if (!found) {
                 out = oldest; 
                 out.receiveTimestamp_ns = targetNs;
@@ -223,7 +251,7 @@ public:
                 // dt-Guard: wenn dt kaputt/zu klein ist, lieber "nearest" statt explodierende v/w
                 if (!(dt > 1e-6)) {
                     out = s1;
-                    out.receiveTimestamp_ns = stampToReq ? reqTimeNs : targetNs;
+                    out.receiveTimestamp_ns = targetNs;
                     out.hasVel = false;
                     out.hasAngVel = false;
                     return true;
@@ -235,34 +263,51 @@ public:
                 u = std::clamp(u, 0.0, 1.0);
 
                 // Pose immer interpolieren
-                out.p = lerpP(s0.p, s1.p, u);
-                out.q = slerpQ(s0.q, s1.q, u);
-                out.receiveTimestamp_ns = stampToReq ? reqTimeNs : targetNs;
+                // --- v/w aus dem Interpolationssegment (lokal konsistent) + optional lowpass auf v/w ---
+                const double dtSeg = dt_seconds(s1.receiveTimestamp_ns, s0.receiveTimestamp_ns);
 
-                // v/w schätzen
+                // dt-Guard: wenn dt kaputt/zu klein ist, lieber keine v/w
+                if (!(dtSeg > 1e-6)) {
+                    out.hasVel = false;
+                    out.hasAngVel = false;
+                    out.v = { 0,0,0 };
+                    out.w = { 0,0,0 };
+                    return true;
+                }
+
                 std::array<double, 3> vRaw = {
-                    (s1.p[0] - s0.p[0]) / dt,
-                    (s1.p[1] - s0.p[1]) / dt,
-                    (s1.p[2] - s0.p[2]) / dt
+                    (s1.p[0] - s0.p[0]) / dtSeg,
+                    (s1.p[1] - s0.p[1]) / dtSeg,
+                    (s1.p[2] - s0.p[2]) / dtSeg
                 };
-                std::array<double, 3> wRaw = angVelBetween(s0.q, s1.q, dt);
+                std::array<double, 3> wRaw = angVelBetween(s0.q, s1.q, dtSeg);
 
                 if (!finite3(vRaw) || !finite3(wRaw)) {
                     out.hasVel = false;
                     out.hasAngVel = false;
+                    out.v = { 0,0,0 };
+                    out.w = { 0,0,0 };
                     return true;
                 }
 
-                // clamp (skalieren statt freeze)
-                auto vClamped = clamp_.enabled ? clampMagnitude(vRaw, clamp_.maxSpeed) : vRaw;
-                auto wClamped = clamp_.enabled ? clampMagnitude(wRaw, clamp_.maxOmega) : wRaw;
-
-                if (telem && clamp_.enabled && (vecLen3(vRaw) > clamp_.maxSpeed || vecLen3(wRaw) > clamp_.maxOmega)) {
-                    telem->mark_clamp();
+                // (1) clamp Raw (damit einzelne Ausreißer nicht den LP-State „vergiften“)
+                if (clamp_.enabled) {
+                    vRaw = clampMagnitude(vRaw, clamp_.maxSpeed);
+                    wRaw = clampMagnitude(wRaw, clamp_.maxOmega);
                 }
 
-                out.hasVel = true; out.v = vClamped;
-                out.hasAngVel = true; out.w = wClamped;
+                // (2) lowpass NUR auf velocities (Pose bleibt unverändert -> keine zusätzliche Pose-Latenz)
+                std::array<double, 3> vFilt = v_lp_.apply(vRaw, dtSeg, velCutHz_);
+                std::array<double, 3> wFilt = w_lp_.apply(wRaw, dtSeg, angVelCutHz_);
+
+                // (3) optional nochmal clamp nach LP
+                if (clamp_.enabled) {
+                    vFilt = clampMagnitude(vFilt, clamp_.maxSpeed);
+                    wFilt = clampMagnitude(wFilt, clamp_.maxOmega);
+                }
+
+                out.hasVel = true;     out.v = vFilt;
+                out.hasAngVel = true;  out.w = wFilt;
             }
         }
 
@@ -274,4 +319,10 @@ private:
     ResampleCfg     res_{};
     ClampCfg        clamp_{};
     ResamplerState  st_{};
+
+
+    VelLP v_lp_;
+    VelLP w_lp_;               // angular velocity vector, same structure
+    double velCutHz_ = 40.0;   // tune 20..80
+    double angVelCutHz_ = 40.0;
 };

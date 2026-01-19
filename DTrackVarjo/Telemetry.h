@@ -14,7 +14,6 @@ struct PipelineTrace {
     uint64_t ts_clamp_ns = 0;
     uint64_t ts_prediction_ns = 0;
     uint64_t ts_adaptive_ns = 0;
-    uint64_t ts_deadband_ns = 0;
     uint64_t ts_oneeuro_ns = 0;
     uint64_t ts_still_ns = 0;
 
@@ -31,7 +30,6 @@ struct PipelineTelemetry {
     inline void mark_clamp() { if (enabled()) trace->ts_clamp_ns = MonotonicClock::now_ns(); }
     inline void mark_prediction() { if (enabled()) trace->ts_prediction_ns = MonotonicClock::now_ns(); }
     inline void mark_adaptive() { if (enabled()) trace->ts_adaptive_ns = MonotonicClock::now_ns(); }
-    inline void mark_deadband() { if (enabled()) trace->ts_deadband_ns = MonotonicClock::now_ns(); }
     inline void mark_oneeuro() { if (enabled()) trace->ts_oneeuro_ns = MonotonicClock::now_ns(); }
     inline void mark_stillness() { if (enabled()) trace->ts_still_ns = MonotonicClock::now_ns(); }
 };
