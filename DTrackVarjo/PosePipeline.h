@@ -9,10 +9,10 @@
 
 class PosePipeline {
 public:
-    void configure(const ResampleCfg& r, const ClampCfg& clamp, const OneEuroCfg& euro, const StillnessCfg& still, const OutputCfg& outCfg)
+    void configure(const ResampleCfg& r, const ClampCfg& clamp, const OneEuroCfg& euro, const OutputCfg& outCfg)
     {
         resampler_.configure(r, clamp);
-        filters_.configure(euro, still, outCfg);
+        filters_.configure(euro, outCfg);
         outCfg_ = outCfg;
     }
 

@@ -21,13 +21,6 @@ struct OneEuroCfg {
     double maxRotStepDeg = 120.0;
 };
 
-struct StillnessCfg {
-    bool     enabled = false;
-    double   vThresh = 0.0002;
-    double   wThresh = 0.0015;
-    uint64_t dwell_ns = 200'000'000;
-};
-
 struct OutputCfg {
     bool publishVelocities = true;
 };
@@ -64,9 +57,8 @@ struct OneEuro1D {
 
 class PoseFilterChain {
 public:
-    void configure(const OneEuroCfg& e, const StillnessCfg& s, const OutputCfg& outCfg) {
+    void configure(const OneEuroCfg& e, const OutputCfg& outCfg) {
         euro_ = e;
-        still_ = s;
         outCfg_ = outCfg;
         init_filters_();
     }
@@ -84,16 +76,11 @@ public:
         lastInTrackerTs_ = 0;
         lastSampleTimeNs_ = 0;
 
-        // stillness
-        stillLocked_ = false;
-        stillSince_ = 0;
-
         init_filters_();
     }
 
     void apply(Pose& io, const Pose* lastOutOpt, PipelineTelemetry* telem = nullptr) {
         if (euro_.enabled) apply_oneeuro_(io, telem);
-        if (still_.enabled) apply_stillness_(io, lastOutOpt, telem);
 
         // Output control
         if (!outCfg_.publishVelocities) {
@@ -105,7 +92,6 @@ public:
 private:
     // ---- Config ----
     OneEuroCfg   euro_{};
-    StillnessCfg still_{};
     OutputCfg    outCfg_{};
 
     // ---- Filters ----
@@ -122,10 +108,6 @@ private:
     uint64_t lastInFr_ = 0;
     uint64_t lastInTrackerTs_ = 0;   // tracker ts2 epoch (ns), 0 if unavailable
     uint64_t lastSampleTimeNs_ = 0;  // tracker time used for dt between samples (ns), 0 if unavailable
-
-    // ---- Stillness ----
-    bool     stillLocked_ = false;
-    uint64_t stillSince_ = 0;
 
     // ---- dt clamp (median-based) ----
     static constexpr int kDtWin = 64;
@@ -335,56 +317,5 @@ private:
         lastSampleTimeNs_ = inTs;
 
         if (telem) telem->mark_oneeuro();
-    }
-
-    // ===== Stillness path =====
-    void apply_stillness_(Pose& io, const Pose* lastOutOpt, PipelineTelemetry* telem) {
-        double vmag = 0.0, wmag = 0.0;
-
-        // linear speed
-        if (io.hasVel) {
-            vmag = vecLen3(io.v);
-        }
-        else if (lastOutOpt) {
-            double dt = dt_seconds(io.receiveTimestamp_ns, lastOutOpt->receiveTimestamp_ns);
-            if (dt <= 1e-6) dt = 1e-6;
-            vmag = std::sqrt(
-                std::pow((io.p[0] - lastOutOpt->p[0]) / dt, 2) +
-                std::pow((io.p[1] - lastOutOpt->p[1]) / dt, 2) +
-                std::pow((io.p[2] - lastOutOpt->p[2]) / dt, 2));
-        }
-
-        // angular speed
-        if (io.hasAngVel) {
-            wmag = std::sqrt(io.w[0] * io.w[0] + io.w[1] * io.w[1] + io.w[2] * io.w[2]);
-        }
-        else if (lastOutOpt) {
-            double dt = dt_seconds(io.receiveTimestamp_ns, lastOutOpt->receiveTimestamp_ns);
-            if (dt <= 1e-6) dt = 1e-6;
-            auto wtmp = angVelBetween(lastOutOpt->q, io.q, dt);
-            wmag = std::sqrt(wtmp[0] * wtmp[0] + wtmp[1] * wtmp[1] + wtmp[2] * wtmp[2]);
-        }
-
-        const bool nearStill = (vmag < still_.vThresh) && (wmag < still_.wThresh);
-        if (nearStill) {
-            if (!stillLocked_) {
-                if (stillSince_ == 0) stillSince_ = io.receiveTimestamp_ns;
-                if (io.receiveTimestamp_ns - stillSince_ >= still_.dwell_ns) stillLocked_ = true;
-            }
-            else {
-                if (lastOutOpt) {
-                    io.p = lastOutOpt->p;
-                    io.q = lastOutOpt->q;
-                }
-                io.hasVel = false;
-                io.hasAngVel = false;
-            }
-        }
-        else {
-            stillLocked_ = false;
-            stillSince_ = 0;
-        }
-
-        if (telem) telem->mark_stillness();
     }
 };

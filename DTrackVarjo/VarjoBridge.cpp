@@ -57,19 +57,19 @@ static inline void appendCsvLine(std::string& s, const PipelineTrace* tr, int64_
         s.append(buf);
 
         std::snprintf(buf, sizeof(buf),
-            "%llu,%llu,%llu,%llu,%llu,",
+            "%llu,%llu,%llu,%llu,",
             (unsigned long long)tr->ts_resample_ns,
             (unsigned long long)tr->ts_clamp_ns,
             (unsigned long long)tr->ts_prediction_ns,
-            (unsigned long long)tr->ts_oneeuro_ns,
-            (unsigned long long)tr->ts_still_ns);
+            (unsigned long long)tr->ts_oneeuro_ns);
+
         s.append(buf);
     }
     else {
         s.append("0,0,0,");
         s.append("0,0,0,0,0,0,0,");
         s.append("0,");
-        s.append("0,0,0,0,0,0,0,");
+        s.append("0,0,0,0,");
     }
 
     std::snprintf(buf, sizeof(buf), "%lld,%llu,%llu,", (long long)varjoFrameNo, (unsigned long long)tVarjoGet_ns, (unsigned long long)reqTimeNs);
@@ -300,31 +300,19 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
     readDouble("oneEuro.beta", euro.beta);
     readDouble("oneEuro.dCut", euro.dCut);
 
-    // Stillness
-    StillnessCfg still{};
-    readBool("enableStillnessLock", still.enabled);
-    {
-        double dwell_ms;
-        if (readDoubleMs("still.dwell_ms", dwell_ms)) still.dwell_ns = (uint64_t)std::llround(dwell_ms * 1e6);
-        double v_mmps;
-        if (readDouble("still.vThresh_mmps", v_mmps)) still.vThresh = v_mmps / 1000.0;
-        double w_dps;
-        if (readDouble("still.wThresh_degps", w_dps)) still.wThresh = w_dps * (kPI / 180.0);
-    }
-
     // Output
     OutputCfg out{};
     readBool("output.publishVelocities", out.publishVelocities);
     st->outCfg = out;
 
     // configure pipeline
-    st->pipeline.configure(res, clamp, euro, still, out);
+    st->pipeline.configure(res, clamp, euro, out);
 
     const std::string header =
         "d_fr,d_ts_ns,d_latency_us,"
         "d_px,d_py,d_pz,d_qw,d_qx,d_qy,d_qz,"
         "recv_ts_ns,"
-        "ts_resample_ns,ts_clamp_ns,ts_prediction_ns,ts_oneeuro_ns,ts_still_ns,"
+        "ts_resample_ns,ts_clamp_ns,ts_prediction_ns,ts_oneeuro_ns,"
         "varjo_frameNo,varjo_getHMDPose_ts_ns,varjo_reqTimeNs,targetTimeNs,"
         "o_px,o_py,o_pz,o_qw,o_qx,o_qy,o_qz";
 
