@@ -116,7 +116,8 @@ struct PluginState {
         outPose.poseFlags =
             varjo_PoseFlags_Ok | varjo_PoseFlags_HasPosition | varjo_PoseFlags_HasRotation |
             (out.hasVel ? varjo_PoseFlags_HasVelocity : 0) |
-            (out.hasAngVel ? varjo_PoseFlags_HasAngularVelocity : 0);
+            (out.hasAngVel ? varjo_PoseFlags_HasAngularVelocity : 0) | 
+            (out.hasConf ? varjo_PoseFlags_HasConfidence : 0);
 
         lastPose = outPose;
         hasLastPose = true;

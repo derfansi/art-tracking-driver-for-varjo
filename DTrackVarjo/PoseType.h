@@ -22,6 +22,7 @@ struct Pose {
 	uint64_t receiveTimestamp_ns = 0; // varjo received timestamp in nanoseconds
 	bool hasVel = false;
 	bool hasAngVel = false;
+	bool hasConf = false;
 
 	DTrackMeta meta{};
 };

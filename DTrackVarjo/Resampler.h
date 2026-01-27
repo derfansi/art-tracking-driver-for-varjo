@@ -129,6 +129,7 @@ public:
                 if (dtPred > 0.0) {
                     const double t = clamp01(dtPred / (std::max)(1e-6, res_.maxPredict_s)); // ~predGain
                     out.confidence *= (1.0 - 0.8 * t);
+                    out.hasConf = true;
                     out.p = { newest.p[0] + out.v[0] * dtPred,newest.p[1] + out.v[1] * dtPred,newest.p[2] + out.v[2] * dtPred };
                     const std::array<double, 3> halfStep = { 0.5 * out.w[0] * dtPred,
                                                             0.5 * out.w[1] * dtPred,
@@ -201,7 +202,6 @@ public:
                 out.hasAngVel = false;
                 out.v = { 0,0,0 };
                 out.w = { 0,0,0 };
-                out.confidence = 0.0;
             }
             // surrounding frames found, saved in s0 and s1
             else {
@@ -228,6 +228,7 @@ public:
                 out.q = rs_qslerp(s0.q, s1.q, u);
                 const double d01 = 2.0 * (std::min)(u, 1.0 - u);   // 0 at endpoints, 1 at middle
                 out.confidence *= (1.0 - 0.4 * d01);
+                out.hasConf = true;
 
                 // Velocities: derived from the segment (local-consistent) + optional lowpass
                 // --- v/w aus dem Interpolationssegment (lokal konsistent) + optional lowpass auf v/w ---
@@ -288,6 +289,7 @@ public:
             if (dtExtra_s > 0.0) {
                 const double t = clamp01(dtExtra_s / (std::max)(1e-6, res_.maxPredict_s));
                 out.confidence *= (1.0 - 0.8 * t);
+                out.hasConf = true;
 
                 out.p = { out.p[0] + out.v[0] * dtExtra_s,
                           out.p[1] + out.v[1] * dtExtra_s,
