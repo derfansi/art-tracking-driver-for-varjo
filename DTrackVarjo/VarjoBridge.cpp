@@ -57,11 +57,10 @@ static inline void appendCsvLine(std::string& s, const PipelineTrace* tr, int64_
         s.append(buf);
 
         std::snprintf(buf, sizeof(buf),
-            "%llu,%llu,%llu,%llu,%llu,%llu,",
+            "%llu,%llu,%llu,%llu,%llu,",
             (unsigned long long)tr->ts_resample_ns,
             (unsigned long long)tr->ts_clamp_ns,
             (unsigned long long)tr->ts_prediction_ns,
-            (unsigned long long)tr->ts_adaptive_ns,
             (unsigned long long)tr->ts_oneeuro_ns,
             (unsigned long long)tr->ts_still_ns);
         s.append(buf);
@@ -133,7 +132,7 @@ static void logMsg(PluginState* st, const char* fmt, ...)
 {
     if (!st || !st->util) return;
     char buf[512];
-    va_list ap; 
+    va_list ap;
     va_start(ap, fmt);
     _vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, ap);
     va_end(ap);
@@ -163,7 +162,7 @@ extern "C" VARJO_API const char* varjo_GetPluginStatusDescription(varjo_PluginSt
 extern "C" VARJO_API varjo_PluginStatus varjo_PluginInit(const varjo_PluginUtilityAPI* util, varjo_PluginUtilitySession sess, varjo_PluginContext* ctx)
 {
     auto* st = new PluginState();
-    st->util = util; 
+    st->util = util;
     st->utilSession = sess;
     *ctx = asCtx(st);
 
@@ -183,14 +182,14 @@ extern "C" VARJO_API varjo_PluginStatus varjo_PluginShutdown(varjo_PluginContext
     auto* st = asState(*ctx);
     logMsg(st, "[Shutdown] Shutting down plugin");
     if (st->recv.running()) st->recv.stop();
-    delete st; 
+    delete st;
     *ctx = nullptr;
     return varjo_PluginStatus_OK;
 }
 
-static inline std::string toLower(std::string s) { 
-    for (auto& c : s) c = char(::tolower((unsigned char)c)); 
-    return s; 
+static inline std::string toLower(std::string s) {
+    for (auto& c : s) c = char(::tolower((unsigned char)c));
+    return s;
 }
 
 extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext context)
@@ -203,7 +202,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
     if (st->util) {
         MonotonicClock::setProvider([st]() -> uint64_t {
             return static_cast<uint64_t>(st->util->GetCurrentSystemTime(st->utilSession));
-        });
+            });
         logMsg(st, "[TrackerStart] Using Varjo Utility time as timestamp source");
     }
 
@@ -211,79 +210,77 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         if (!st->util) return false;
         char buf[512] = {};
         bool ok = st->util->GetConfigurationString(st->utilSession, key, buf, sizeof(buf));
-        if (ok && buf[0] != '\0') { 
-            out = buf; 
-            return true; 
+        if (ok && buf[0] != '\0') {
+            out = buf;
+            return true;
         }
         return false;
         };
-    auto readInt = [&](const char* key, int& out)->bool { 
-        std::string s; 
-        if (!readString(key, s)) return false; 
-        try { 
-            out = std::stoi(s); 
-            return true; 
-        } catch (...) { 
-            return false; 
-        } 
+    auto readInt = [&](const char* key, int& out)->bool {
+        std::string s;
+        if (!readString(key, s)) return false;
+        try {
+            out = std::stoi(s);
+            return true;
+        }
+        catch (...) {
+            return false;
+        }
         };
-    auto readDouble = [&](const char* key, double& out)->bool { 
-        std::string s; 
-        if (!readString(key, s)) return false; 
-        try { 
-            out = std::stod(s); 
-            return true; 
-        } catch (...) { 
-            return false; 
-        } 
+    auto readDouble = [&](const char* key, double& out)->bool {
+        std::string s;
+        if (!readString(key, s)) return false;
+        try {
+            out = std::stod(s);
+            return true;
+        }
+        catch (...) {
+            return false;
+        }
         };
     auto readBool = [&](const char* key, bool& dst)->bool {
-        std::string v; 
-        if (!readString(key, v)) return false; 
+        std::string v;
+        if (!readString(key, v)) return false;
         v = toLower(v);
-        if (v == "1" || v == "true" || v == "yes" || v == "on") { 
-            dst = true;  
-            return true; 
+        if (v == "1" || v == "true" || v == "yes" || v == "on") {
+            dst = true;
+            return true;
         }
-        if (v == "0" || v == "false" || v == "no" || v == "off") { 
-            dst = false; 
-            return true; 
+        if (v == "0" || v == "false" || v == "no" || v == "off") {
+            dst = false;
+            return true;
         }
         return false;
         };
     auto readDoubleMs = [&](const char* key, double& dstSeconds)->bool {
-        std::string v; 
+        std::string v;
         if (!readString(key, v)) return false;
-        char* end = nullptr; 
+        char* end = nullptr;
         double ms = std::strtod(v.c_str(), &end);
-        if (end == v.c_str()) return false; 
-        dstSeconds = ms / 1000.0; 
+        if (end == v.c_str()) return false;
+        dstSeconds = ms / 1000.0;
         return true;
         };
 
     //Network
-    DTrackReceiver::Settings net{}; 
-    net.port = 5000; 
+    DTrackReceiver::Settings net{};
+    net.port = 5000;
     net.bodyId = 1;
     readInt("port", net.port);
     readInt("bodyId", net.bodyId);
-    const int userBodyId = net.bodyId; 
+    const int userBodyId = net.bodyId;
     net.bodyId = (std::max)(0, userBodyId - 1);
 
     // Resample
     ResampleCfg res{};
     readBool("enableResample", res.enabled);
-    readBool("resample.adaptive", res.adaptive);
     if (readDoubleMs("resample.lookback_ms", res.lookback_s)) res.lookback_s = std::clamp(res.lookback_s, 0.0, 0.050);
     if (readDoubleMs("resample.maxPredict_ms", res.maxPredict_s)) res.maxPredict_s = std::clamp(res.maxPredict_s, 0.0, 0.03);
-    readDouble("resample.emaAlpha", res.emaAlpha);
-    { 
-        double cap_ms; 
-        if (readDoubleMs("resample.safetyCap_ms", cap_ms)) res.safetyCap_s = std::clamp(cap_ms, 0.0, 0.050); 
-    }
+    readDouble("resample.predictGain", res.predictGain);
+    res.predictGain = std::clamp(res.predictGain, 0.0, 1.0);
 
     // Prediction
-    bool enablePredict = true; 
+    bool enablePredict = true;
     readBool("enablePredict", enablePredict);
     if (!enablePredict) res.maxPredict_s = 0.0;
 
@@ -291,9 +288,9 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
     ClampCfg clamp{};
     readBool("enableClamp", clamp.enabled);
     readDouble("clamp.maxSpeed_mps", clamp.maxSpeed);
-    { 
-        double om_dps; 
-        if (readDouble("clamp.maxOmega_dps", om_dps)) clamp.maxOmega = om_dps * (kPI / 180.0); 
+    {
+        double om_dps;
+        if (readDouble("clamp.maxOmega_dps", om_dps)) clamp.maxOmega = om_dps * (kPI / 180.0);
     }
 
     // One-Euro
@@ -307,11 +304,11 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
     StillnessCfg still{};
     readBool("enableStillnessLock", still.enabled);
     {
-        double dwell_ms; 
+        double dwell_ms;
         if (readDoubleMs("still.dwell_ms", dwell_ms)) still.dwell_ns = (uint64_t)std::llround(dwell_ms * 1e6);
-        double v_mmps; 
+        double v_mmps;
         if (readDouble("still.vThresh_mmps", v_mmps)) still.vThresh = v_mmps / 1000.0;
-        double w_dps;  
+        double w_dps;
         if (readDouble("still.wThresh_degps", w_dps)) still.wThresh = w_dps * (kPI / 180.0);
     }
 
@@ -327,7 +324,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_TrackerStart(varjo_PluginContext c
         "d_fr,d_ts_ns,d_latency_us,"
         "d_px,d_py,d_pz,d_qw,d_qx,d_qy,d_qz,"
         "recv_ts_ns,"
-        "ts_resample_ns,ts_clamp_ns,ts_prediction_ns,ts_adaptive_ns,ts_oneeuro_ns,ts_still_ns,"
+        "ts_resample_ns,ts_clamp_ns,ts_prediction_ns,ts_oneeuro_ns,ts_still_ns,"
         "varjo_frameNo,varjo_getHMDPose_ts_ns,varjo_reqTimeNs,targetTimeNs,"
         "o_px,o_py,o_pz,o_qw,o_qx,o_qy,o_qz";
 
@@ -374,7 +371,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(varjo_PluginContext con
 
         const uint64_t now = MonotonicClock::now_ns();
         const uint64_t holdNs = 300'000'000ull;
-        
+
         if (st->hasLastPose && (now - st->lastPoseTimeNs) < holdNs) {
             *pose = st->lastPose;
             pose->timeStamp = reqTimeNs;

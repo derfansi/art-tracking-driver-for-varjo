@@ -97,7 +97,7 @@ bool DTrack::parse(std::string_view packet, int wantedId0, Pose& out, std::strin
             if (dbg) *dbg = "seen id=" + std::to_string(id) + " not wanted";
             return false;
         }
-        out.confidence = q;
+        out.confidence = 1;
     }
     // get pos and euler rot
     double ex_deg = 0, ey_deg = 0, ez_deg = 0;
