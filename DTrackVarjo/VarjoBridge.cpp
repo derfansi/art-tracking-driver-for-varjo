@@ -372,7 +372,7 @@ extern "C" VARJO_API varjo_PluginStatus varjo_GetHMDPose(varjo_PluginContext con
         else {
 
             std::memset(pose, 0, sizeof(*pose));
-            pose->poseFlags = varjo_PoseFlags_TrackingLost;
+            //pose->poseFlags = varjo_PoseFlags_TrackingLost;
             pose->timeStamp = reqTimeNs;
             pose->confidence = 0.0;
             pose->rotation = { 1.0, 0.0, 0.0, 0.0 };

@@ -6,6 +6,116 @@
 #include "Resampler.h"
 #include "Filters.h"
 #include "Telemetry.h"
+/*
+struct PoseLogRow {
+    uint64_t t_ns = 0;
+    uint64_t dt_ns = 0;
+
+    std::array<double, 3> raw_p{};
+    std::array<double, 4> raw_q{};
+
+    std::array<double, 3> res_p{};
+    std::array<double, 4> res_q{};
+
+    std::array<double, 3> filt_p{};
+    std::array<double, 4> filt_q{};
+};
+
+class CsvPoseLogger {
+public:
+    void set_path(std::string path) {
+        std::lock_guard<std::mutex> lk(mu_);
+        path_ = std::move(path);
+    }
+
+    void reset() {
+        std::lock_guard<std::mutex> lk(mu_);
+        rows_.clear();
+        last_flush_ns_ = 0;
+        last_in_ns_ = 0;
+    }
+
+    // append a row; flush every ~5 seconds (based on input timestamp domain)
+    void push(const Pose& raw, const Pose& res, const Pose& filtered, uint64_t effective_ts_ns) {
+        std::lock_guard<std::mutex> lk(mu_);
+
+        PoseLogRow r;
+        r.t_ns = effective_ts_ns;
+
+        if (last_in_ns_ != 0 && effective_ts_ns > last_in_ns_) r.dt_ns = effective_ts_ns - last_in_ns_;
+        else r.dt_ns = 0;
+
+        r.raw_p = raw.p;
+        r.raw_q = raw.q;
+        r.res_p = res.p;
+        r.res_q = res.q;
+        r.filt_p = filtered.p;
+        r.filt_q = filtered.q;
+
+        rows_.push_back(r);
+        last_in_ns_ = effective_ts_ns;
+
+        if (last_flush_ns_ == 0) last_flush_ns_ = effective_ts_ns;
+
+        constexpr uint64_t kFlushPeriodNs = 5'000'000'000ULL;
+        if (effective_ts_ns >= last_flush_ns_ + kFlushPeriodNs) {
+            flush_unsafe_();
+            last_flush_ns_ = effective_ts_ns;
+        }
+    }
+
+private:
+    void flush_unsafe_() {
+        if (rows_.empty()) return;
+
+        // header if file missing/empty
+        bool need_header = true;
+        {
+            std::ifstream fin(path_, std::ios::in);
+            if (fin.good()) {
+                const int c = fin.peek();
+                need_header = (c == std::ifstream::traits_type::eof());
+            }
+        }
+
+        std::ofstream fout(path_, std::ios::out | std::ios::app);
+        if (!fout.good()) {
+            rows_.clear();
+            return;
+        }
+
+        fout << std::setprecision(17);
+
+        if (need_header) {
+            fout
+                << "t_ns,dt_ns,"
+                << "raw_px,raw_py,raw_pz,raw_qw,raw_qx,raw_qy,raw_qz,"
+                << "res_px,res_py,res_pz,res_qw,res_qx,res_qy,res_qz,"
+                << "filt_px,filt_py,filt_pz,filt_qw,filt_qx,filt_qy,filt_qz\n";
+        }
+
+        for (const auto& r : rows_) {
+            fout
+                << r.t_ns << "," << r.dt_ns << ","
+                << r.raw_p[0] << "," << r.raw_p[1] << "," << r.raw_p[2] << ","
+                << r.raw_q[0] << "," << r.raw_q[1] << "," << r.raw_q[2] << "," << r.raw_q[3] << ","
+                << r.res_p[0] << "," << r.res_p[1] << "," << r.res_p[2] << ","
+                << r.res_q[0] << "," << r.res_q[1] << "," << r.res_q[2] << "," << r.res_q[3] << ","
+                << r.filt_p[0] << "," << r.filt_p[1] << "," << r.filt_p[2] << ","
+                << r.filt_q[0] << "," << r.filt_q[1] << "," << r.filt_q[2] << "," << r.filt_q[3]
+                << "\n";
+        }
+
+        rows_.clear();
+    }
+
+    std::mutex mu_;
+    std::string path_ = "C:\\temp\\pipeline_pose_log.csv";
+    std::vector<PoseLogRow> rows_;
+
+    uint64_t last_flush_ns_ = 0;
+    uint64_t last_in_ns_ = 0;
+};*/
 
 class PosePipeline {
 public:
@@ -22,6 +132,7 @@ public:
         scratch_.clear();
         hasLastOut_ = false;
         lastOut_ = Pose{};
+        //logger_.reset();
     }
 
     bool sampleAndFilter(const PoseRing& ring, uint64_t reqTimeNs, Pose& out, PipelineTelemetry* telem = nullptr)
@@ -75,7 +186,7 @@ public:
 
             // Let filters advance their internal state (helps avoid a huge dt jump when tracking resumes)
             const Pose* last = hasLastOut_ ? &lastOut_ : nullptr;
-            filters_.apply(held, last, telem);
+            filters_.apply(held, last, reqTimeNs, telem);
 
             if (telem && telem->trace) {
                 telem->trace->out_pose = held;
@@ -100,14 +211,18 @@ public:
         }
 
         const Pose* last = hasLastOut_ ? &lastOut_ : nullptr;
+        Pose res{};
 
         if (!resampler_.resample(scratch_, reqTimeNs, out, last, telem))
             return false;
 
-        filters_.apply(out, last, telem);
+        res = out;
+        filters_.apply(out, last, reqTimeNs, telem);
 
         if (telem && telem->trace) telem->trace->out_pose = out;
 
+
+        //logger_.push(scratch_[0], res, out, out.receiveTimestamp_ns);
         lastOut_ = out;
         hasLastOut_ = true;
         return true;
@@ -115,9 +230,11 @@ public:
 
 private:
     PoseResampler  resampler_{};
-    PoseFilterChain filters_{};
+    Filters filters_{};
     OutputCfg      outCfg_{};
     std::vector<Pose> scratch_;
     Pose           lastOut_{};
     bool           hasLastOut_ = false;
+
+    //CsvPoseLogger logger_{};
 };

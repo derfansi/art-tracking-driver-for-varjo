@@ -1,86 +1,148 @@
+
 #pragma once
+
 #include <array>
 #include <cstdint>
-#include <memory>
-#include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <fstream>
+#include <iomanip>
+#include <mutex>
+#include <string>
+#include <vector>
 
-#include "PoseType.h"
-#include "PoseMath.h"
-#include "Telemetry.h"
-#include "OneEuroFilter.h"
+// Your project types
+#include "PoseType.h"        // defines Pose (incl. p, q, receiveTimestamp_ns, ...)
+#include "OneEuroFilter.h"   // from https://github.com/casiez/OneEuroFilter/blob/main/cpp/OneEuroFilter.h
 
+// Forward-declare (not used here, but kept for signature compatibility)
+struct PipelineTelemetry;
+
+// Minimal configs (keep if you want Filters.h standalone).
+// If your project already defines these elsewhere, remove these and include the right header instead.
 struct OneEuroCfg {
     bool   enabled = true;
-
-    // One set of parameters used for BOTH position and rotation filtering.
-    double minCut = 1.8;
-    double beta = 0.01;
-    double dCut = 1.0;
-    double initFreqHz = 120.0;
-    double maxRotStepDeg = 120.0;
+    double minCut = 1.0;   // fcmin / mincutoff
+    double beta = 0.0;
+    double dCut = 1.0;   // derivative cutoff
+    double initFreqHz = 120.0; // initial freq guess (library updates from timestamps)
 };
 
 struct OutputCfg {
-    bool publishVelocities = true;
+    bool publishVelocities = true; // not used in this minimal filter
 };
 
-struct OneEuro1D {
-    std::unique_ptr<OneEuroFilter> impl;
-    double minCut = 1.8, beta = 0.01, dCut = 1.0, initFreqHz = 120.0;
+namespace filters_detail {
 
-    OneEuro1D() = default;
-    OneEuro1D(const OneEuro1D&) = delete;
-    OneEuro1D& operator=(const OneEuro1D&) = delete;
-    OneEuro1D(OneEuro1D&&) = default;
-    OneEuro1D& operator=(OneEuro1D&&) = default;
-
-    void init(const OneEuroCfg& cfg) {
-        minCut = cfg.minCut; beta = cfg.beta; dCut = cfg.dCut; initFreqHz = cfg.initFreqHz;
-        impl = std::make_unique<OneEuroFilter>(initFreqHz, minCut, beta, dCut);
+    inline uint64_t steady_now_ns() {
+        using clock = std::chrono::steady_clock;
+        return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+            clock::now().time_since_epoch()).count();
     }
 
-    void reset() { impl = std::make_unique<OneEuroFilter>(initFreqHz, minCut, beta, dCut); }
-
-    void prime(double x) {
-        if (!impl) reset();
-        (void)impl->filter(x, UndefinedTime);
+    inline double ns_to_s(uint64_t ns) {
+        return (double)ns * 1e-9;
     }
 
-    double filter(double x, double dt) {
-        if (!impl) reset();
-        if (!std::isfinite(dt) || dt <= 1e-6) dt = 1e-6;
-        impl->setFrequency(1.0 / dt);
-        return impl->filter(x, UndefinedTime);
+    inline double dot4(const std::array<double, 4>& a, const std::array<double, 4>& b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
     }
-};
 
-class PoseFilterChain {
+    inline void normalize_quat(std::array<double, 4>& q) {
+        const double n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+        if (!(n2 > 0.0) || !std::isfinite(n2)) {
+            q = { 1.0, 0.0, 0.0, 0.0 };
+            return;
+        }
+        const double invN = 1.0 / std::sqrt(n2);
+        for (double& v : q) v *= invN;
+    }
+
+    // SFINAE helper: supports either f.filter(x, t) or f.filter(x)
+    template <typename F>
+    static auto call_filter_impl(F& f, double x, double t, int) -> decltype(f.filter(x, t)) {
+        return f.filter(x, t);
+    }
+    template <typename F>
+    static auto call_filter_impl(F& f, double x, double t, long) -> decltype(f.filter(x)) {
+        (void)t;
+        return f.filter(x);
+    }
+    template <typename F>
+    static double call_filter(F& f, double x, double t) {
+        return (double)call_filter_impl(f, x, t, 0);
+    }
+
+} // namespace filters_detail
+
+
+class Filters {
 public:
     void configure(const OneEuroCfg& e, const OutputCfg& outCfg) {
-        euro_ = e;
+        cfg_ = e;
         outCfg_ = outCfg;
-        init_filters_();
+
+        enabled_ = cfg_.enabled;
+        build_filters_();
+        reset(); // also resets logger, timestamps, etc.
     }
 
     void reset() {
-        // dt history
-        dtHist_.fill(0.0);
-        dtHistCount_ = 0;
-        dtHistIdx_ = 0;
+        primed_ = false;
+        have_last_out_q_ = false;
+        last_in_ts_ns_ = 0;
 
-        // sample state
-        haveFiltered_ = false;
-        haveLastIn_ = false;
-        lastInFr_ = 0;
-        lastInTrackerTs_ = 0;
-        lastSampleTimeNs_ = 0;
-
-        init_filters_();
+        // simplest "reset" for this library: reconstruct filters
+        build_filters_();
     }
 
-    void apply(Pose& io, const Pose* lastOutOpt, PipelineTelemetry* telem = nullptr) {
-        if (euro_.enabled) apply_oneeuro_(io, telem);
+    void apply(Pose& io, const Pose* lastOutOpt, uint64_t reqTimeNs, PipelineTelemetry* telem = nullptr) {
+        (void)telem;
+
+        const Pose raw = io;
+
+        // timestamp handling (Pose timestamp if available, otherwise steady clock)
+        uint64_t ts_ns = reqTimeNs;
+        if (ts_ns == 0) ts_ns = filters_detail::steady_now_ns();
+        const double t_s = filters_detail::ns_to_s(ts_ns);
+
+        // keep dt bookkeeping (for potential future use)
+        if (last_in_ts_ns_ == 0) last_in_ts_ns_ = ts_ns;
+
+        if (enabled_) {
+            // quaternion hemisphere continuity (q and -q represent the same rotation)
+            std::array<double, 4> q_in = io.q;
+            const std::array<double, 4>* q_ref = nullptr;
+
+            if (lastOutOpt) q_ref = &lastOutOpt->q;
+            else if (have_last_out_q_) q_ref = &last_out_q_;
+
+            if (q_ref && filters_detail::dot4(*q_ref, q_in) < 0.0) {
+                for (double& v : q_in) v = -v;
+            }
+
+            // position
+            for (int i = 0; i < 3; ++i) {
+                io.p[i] = filters_detail::call_filter(*pos_[i], io.p[i], t_s);
+            }
+
+            // rotation (simple: component-wise + renormalize)
+            for (int i = 0; i < 4; ++i) {
+                io.q[i] = filters_detail::call_filter(*rot_[i], q_in[i], t_s);
+            }
+            filters_detail::normalize_quat(io.q);
+
+            // ensure output hemisphere consistency too
+            if (q_ref && filters_detail::dot4(*q_ref, io.q) < 0.0) {
+                for (double& v : io.q) v = -v;
+            }
+
+            last_out_q_ = io.q;
+            have_last_out_q_ = true;
+            primed_ = true;
+        }
+
+        last_in_ts_ns_ = ts_ns;
 
         // Output control
         if (!outCfg_.publishVelocities) {
@@ -90,232 +152,27 @@ public:
     }
 
 private:
-    // ---- Config ----
-    OneEuroCfg   euro_{};
-    OutputCfg    outCfg_{};
-
-    // ---- Filters ----
-    OneEuro1D pos1e_[3];
-    OneEuro1D rot1e_[3];
-
-    // ---- Filtered state ----
-    Pose filtered_{};
-    bool haveFiltered_ = false;
-
-    // ---- Input bookkeeping (detect NEW tracker samples vs. Varjo re-requests) ----
-    Pose     lastIn_{};
-    bool     haveLastIn_ = false;
-    uint64_t lastInFr_ = 0;
-    uint64_t lastInTrackerTs_ = 0;   // tracker ts2 epoch (ns), 0 if unavailable
-    uint64_t lastSampleTimeNs_ = 0;  // tracker time used for dt between samples (ns), 0 if unavailable
-
-    // ---- dt clamp (median-based) ----
-    static constexpr int kDtWin = 64;
-    std::array<double, kDtWin> dtHist_{};
-    int dtHistCount_ = 0;
-    int dtHistIdx_ = 0;
-
-    // ART ~500 Hz => expected dt ~2ms
-    double dtFallback_ = 1.0 / 500.0;
-
-    // Hard safety rails
-    double dtAbsMin_ = 0.0005; // 0.5 ms
-    double dtAbsMax_ = 0.0200; // 20 ms
-
-private:
-    // ===== Helpers =====
-    void init_filters_() {
-        for (int i = 0; i < 3; ++i) pos1e_[i].init(euro_);
-        for (int i = 0; i < 3; ++i) rot1e_[i].init(euro_);
-    }
-
-    static inline std::array<double, 4> q_safe_normalize_(std::array<double, 4> q) {
-        const double n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-        if (!std::isfinite(n2) || n2 < 1e-24) return { 1.0, 0.0, 0.0, 0.0 };
-        const double s = 1.0 / std::sqrt(n2);
-        return { q[0] * s, q[1] * s, q[2] * s, q[3] * s };
-    }
-
-    static inline uint64_t tracker_time_ns_(const Pose& p) {
-        if (p.meta.ts2_s != 0 || p.meta.ts2_us != 0) return p.meta.ts2_epoch_ns();
-        return 0;
-    }
-
-    static inline double quat_angle_rad_(const std::array<double, 4>& a, const std::array<double, 4>& b) {
-        const auto qa = q_safe_normalize_(a);
-        const auto qb = q_safe_normalize_(b);
-        const double dot = std::fabs(qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]);
-        const double d = std::clamp(dot, 0.0, 1.0);
-        return 2.0 * std::acos(d);
-    }
-
-    static inline bool pose_near_(const Pose& a, const Pose& b) {
-        constexpr double kPosEps = 1e-6;
-        constexpr double kRotEps = 1e-6;
-        const double dx = a.p[0] - b.p[0];
-        const double dy = a.p[1] - b.p[1];
-        const double dz = a.p[2] - b.p[2];
-        const double dp2 = dx * dx + dy * dy + dz * dz;
-        if (dp2 > (kPosEps * kPosEps)) return false;
-        return quat_angle_rad_(a.q, b.q) <= kRotEps;
-    }
-
-    inline void normalize_pose_(Pose& p) { p.q = q_safe_normalize_(p.q); }
-
-    bool is_new_sample_(const Pose& in, uint64_t inTs) const {
-        if (!haveLastIn_) return true;
-
-        if (in.meta.fr != 0 && lastInFr_ != 0) return in.meta.fr != lastInFr_;
-        if (inTs != 0 && lastInTrackerTs_ != 0) return inTs != lastInTrackerTs_;
-        return !pose_near_(in, lastIn_);
-    }
-
-    void update_last_in_(const Pose& in, uint64_t inTs) {
-        lastIn_ = in;
-        lastIn_.q = q_safe_normalize_(lastIn_.q);
-        lastInFr_ = in.meta.fr;
-        lastInTrackerTs_ = inTs;
-        haveLastIn_ = true;
-    }
-
-    void hold_filtered_for_request_(Pose& io) const {
-        Pose held = filtered_;
-        held.receiveTimestamp_ns = io.receiveTimestamp_ns;
-
-        // Don't feed stale velocities if we didn't advance the filter.
-        held.hasVel = false;
-        held.hasAngVel = false;
-        held.v = { 0, 0, 0 };
-        held.w = { 0, 0, 0 };
-
-        io = held;
-    }
-
-    void push_dt_(double dt) {
-        if (!std::isfinite(dt)) return;
-        if (dt < dtAbsMin_ || dt > dtAbsMax_) return;
-        dtHist_[dtHistIdx_] = dt;
-        dtHistIdx_ = (dtHistIdx_ + 1) % kDtWin;
-        dtHistCount_ = (std::min)(dtHistCount_ + 1, kDtWin);
-    }
-
-    double median_dt_() const {
-        if (dtHistCount_ <= 0) return dtFallback_;
-
-        std::array<double, kDtWin> tmp = dtHist_;
-        auto begin = tmp.begin();
-        auto end = begin + dtHistCount_;
-        auto mid = begin + dtHistCount_ / 2;
-
-        std::nth_element(begin, mid, end);
-        double med = *mid;
-
-        if ((dtHistCount_ % 2) == 0) {
-            auto mid2 = begin + (dtHistCount_ / 2 - 1);
-            std::nth_element(begin, mid2, end);
-            med = 0.5 * (med + *mid2);
+    void build_filters_() {
+        // allocate (or re-allocate) filters
+        for (int i = 0; i < 3; ++i) {
+            pos_[i] = std::make_unique<OneEuroFilter>(cfg_.initFreqHz, cfg_.minCut, cfg_.beta, cfg_.dCut);
         }
-        return med;
+        for (int i = 0; i < 4; ++i) {
+            rot_[i] = std::make_unique<OneEuroFilter>(cfg_.initFreqHz, cfg_.minCut, cfg_.beta, cfg_.dCut);
+        }
     }
 
-    double clamp_dt_adaptive_(double dtRaw) const {
-        if (!std::isfinite(dtRaw)) return dtFallback_;
-        const double med = median_dt_();
+    OneEuroCfg cfg_{};
+    OutputCfg  outCfg_{};
 
-        double dtMin = (std::max)(dtAbsMin_, 0.5 * med);
-        double dtMax = (std::min)(dtAbsMax_, 2.0 * med);
-        if (dtMin > dtMax) { dtMin = dtAbsMin_; dtMax = dtAbsMax_; }
-        return std::clamp(dtRaw, dtMin, dtMax);
-    }
+    bool enabled_ = false;
+    bool primed_ = false;
 
-    // ===== 1€ path =====
-    void apply_oneeuro_(Pose& io, PipelineTelemetry* telem) {
-        const uint64_t inTs = tracker_time_ns_(io); // 0 if not available
+    uint64_t last_in_ts_ns_ = 0;
 
-        if (!haveFiltered_) {
-            filtered_ = io;
-            normalize_pose_(filtered_);
-            haveFiltered_ = true;
+    std::array<std::unique_ptr<OneEuroFilter>, 3> pos_{};
+    std::array<std::unique_ptr<OneEuroFilter>, 4> rot_{};
 
-            lastSampleTimeNs_ = inTs;
-            update_last_in_(io, inTs);
-
-            for (int i = 0; i < 3; ++i) {
-                pos1e_[i].prime(filtered_.p[i]);
-                rot1e_[i].prime(0.0);
-            }
-            return;
-        }
-
-        const bool newSample = is_new_sample_(io, inTs);
-        update_last_in_(io, inTs);
-
-        if (!newSample) {
-            hold_filtered_for_request_(io);
-            return;
-        }
-
-        // dt between NEW tracker samples
-        const double dtRaw =
-            (inTs != 0 && lastSampleTimeNs_ != 0) ? dt_seconds(inTs, lastSampleTimeNs_) : dtFallback_;
-
-        // dt for FILTERING (robust)
-        push_dt_(dtRaw);
-        const double dtFilter = clamp_dt_adaptive_(dtRaw);
-
-        // dt for VELOCITIES (wider clamp)
-        const double dtVel = std::clamp(dtRaw, dtAbsMin_, dtAbsMax_);
-
-        Pose f = io;
-        normalize_pose_(f);
-
-        // Position filtering
-        for (int i = 0; i < 3; ++i) f.p[i] = pos1e_[i].filter(f.p[i], dtFilter);
-
-        // Rotation filtering in log-space (relative to previous filtered)
-        const auto qPrev = q_safe_normalize_(filtered_.q);
-
-        auto qd = qMul(qConj(qPrev), f.q);
-        if (qd[0] < 0) { qd[0] = -qd[0]; qd[1] = -qd[1]; qd[2] = -qd[2]; qd[3] = -qd[3]; }
-
-        auto r = qLog(qd);
-
-        // Optional dropout guard
-        if (euro_.maxRotStepDeg > 0.0) {
-            constexpr double kPi = 3.14159265358979323846;
-            const double maxHalfAngle = (euro_.maxRotStepDeg * kPi / 180.0) * 0.5;
-            const double rlen = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-            if (rlen > maxHalfAngle && rlen > 1e-12) {
-                const double s = maxHalfAngle / rlen;
-                r = { r[0] * s, r[1] * s, r[2] * s };
-            }
-        }
-
-        for (int i = 0; i < 3; ++i) r[i] = rot1e_[i].filter(r[i], dtFilter);
-
-        f.q = q_safe_normalize_(qMul(qPrev, qExp(r)));
-
-        // Velocities from filtered motion (ONLY on new samples)
-        if (outCfg_.publishVelocities && dtVel > 1e-6) {
-            f.hasVel = true;
-            f.v = { (f.p[0] - filtered_.p[0]) / dtVel,
-                    (f.p[1] - filtered_.p[1]) / dtVel,
-                    (f.p[2] - filtered_.p[2]) / dtVel };
-            f.hasAngVel = true;
-            f.w = angVelBetween(filtered_.q, f.q, dtVel);
-        }
-        else {
-            f.hasVel = false;
-            f.hasAngVel = false;
-        }
-
-        f.receiveTimestamp_ns = io.receiveTimestamp_ns;
-
-        filtered_ = f;
-        io = f;
-
-        lastSampleTimeNs_ = inTs;
-
-        if (telem) telem->mark_oneeuro();
-    }
+    std::array<double, 4> last_out_q_{ 1.0, 0.0, 0.0, 0.0 };
+    bool have_last_out_q_ = false;
 };
